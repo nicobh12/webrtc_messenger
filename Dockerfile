@@ -11,5 +11,6 @@ COPY public ./public
 
 # Puerto interno del servidor HTTP/WebSocket (documental; se publica con Compose).
 EXPOSE 3000
+VOLUME ["/app/certs"]
 
 CMD ["node", "server/server.js"]

@@ -1,6 +1,8 @@
 'use strict';
 
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const { WebSocket } = require('ws');
 const rooms = require('./rooms');
 
@@ -34,6 +36,19 @@ const ACK_TIMEOUT_MS = Number(process.env.ACK_TIMEOUT_MS) || 5000;
 const RECONNECT_MIN_MS = Number(process.env.RECONNECT_MIN_MS) || 500;
 const RECONNECT_MAX_MS = Number(process.env.RECONNECT_MAX_MS) || 8000;
 const DEDUPE_TTL_MS = 60 * 1000;
+const tlsKeyPath = path.resolve(
+  process.env.TLS_KEY || path.join(__dirname, '..', 'certs', 'server.key')
+);
+const tlsCertPath = path.resolve(
+  process.env.TLS_CERT || path.join(__dirname, '..', 'certs', 'server.crt')
+);
+const tlsEnabled = fs.existsSync(tlsKeyPath) && fs.existsSync(tlsCertPath);
+const peerTlsOptions = tlsEnabled
+  ? {
+      ca: fs.readFileSync(tlsCertPath),
+      checkServerIdentity: () => undefined,
+    }
+  : {};
 
 const seenPeerMessages = new Map();
 const pendingAcks = new Map();
@@ -141,7 +156,7 @@ function resolveUserOwnership(userId, incomingNode) {
 }
 
 function buildPeerUrl(nodeId) {
-  return `ws://${nodeId}:${PORT}${PEER_PATH}`;
+  return `${tlsEnabled ? 'wss' : 'ws'}://${nodeId}:${PORT}${PEER_PATH}`;
 }
 
 function addNodeQuery(rawUrl) {
@@ -185,7 +200,11 @@ function parsePeerTargets() {
       continue;
     }
 
-    targets.set(nodeId, url);
+    if (tlsEnabled && /^ws:\/\//i.test(url)) {
+      targets.set(nodeId, url.replace(/^ws:/i, 'wss:'));
+    } else {
+      targets.set(nodeId, url);
+    }
   }
 
   return targets;
@@ -1310,6 +1329,7 @@ function connectToPeer(nodeId) {
     socket = new WebSocket(url, {
       handshakeTimeout: 5000,
       maxPayload: 64 * 1024,
+      ...(url.toLowerCase().startsWith('wss:') ? peerTlsOptions : {}),
     });
   } catch (error) {
     log(`No se pudo crear el enlace con ${nodeId}: ${error.message}`);

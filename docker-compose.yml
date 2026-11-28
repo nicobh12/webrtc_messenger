@@ -13,8 +13,21 @@ services:
       - "3000:3000"
     volumes:
       - ./public:/app/public
+      - ./certs:/app/certs:ro
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const fs=require('fs');
+          const key=process.env.TLS_KEY||'/app/certs/server.key';
+          const cert=process.env.TLS_CERT||'/app/certs/server.crt';
+          const client=fs.existsSync(key)&&fs.existsSync(cert)?require('https'):require('http');
+          const options={hostname:'localhost',port:3000,path:'/health'};
+          if(client===require('https')) options.rejectUnauthorized=false;
+          const request=client.get(options,response=>process.exit(response.statusCode===200?0:1));
+          request.on('error',()=>process.exit(1));
       interval: 10s
       timeout: 3s
       retries: 3
@@ -34,8 +47,21 @@ services:
       - "3001:3000"
     volumes:
       - ./public:/app/public
+      - ./certs:/app/certs:ro
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const fs=require('fs');
+          const key=process.env.TLS_KEY||'/app/certs/server.key';
+          const cert=process.env.TLS_CERT||'/app/certs/server.crt';
+          const client=fs.existsSync(key)&&fs.existsSync(cert)?require('https'):require('http');
+          const options={hostname:'localhost',port:3000,path:'/health'};
+          if(client===require('https')) options.rejectUnauthorized=false;
+          const request=client.get(options,response=>process.exit(response.statusCode===200?0:1));
+          request.on('error',()=>process.exit(1));
       interval: 10s
       timeout: 3s
       retries: 3

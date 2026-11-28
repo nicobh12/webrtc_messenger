@@ -1,6 +1,8 @@
 'use strict';
 
+const fs = require('fs');
 const http = require('http');
+const https = require('https');
 const path = require('path');
 const express = require('express');
 const { WebSocketServer, WebSocket } = require('ws');
@@ -15,12 +17,33 @@ const PEER_PATH = '/peer';
 const HEARTBEAT_INTERVAL_MS = Number(process.env.HEARTBEAT_INTERVAL_MS) || 15000;
 let shuttingDown = false;
 
+const tlsKeyPath = path.resolve(
+  process.env.TLS_KEY || path.join(__dirname, '..', 'certs', 'server.key')
+);
+const tlsCertPath = path.resolve(
+  process.env.TLS_CERT || path.join(__dirname, '..', 'certs', 'server.crt')
+);
+const hasTlsCertificates = fs.existsSync(tlsKeyPath) && fs.existsSync(tlsCertPath);
+
 const app = express();
 app.disable('x-powered-by');
 app.use(express.static(PUBLIC_DIR));
 
-const server = http.createServer(app);
+const server = hasTlsCertificates
+  ? https.createServer(
+      {
+        key: fs.readFileSync(tlsKeyPath),
+        cert: fs.readFileSync(tlsCertPath),
+      },
+      app
+    )
+  : http.createServer(app);
+const protocol = hasTlsCertificates ? 'https' : 'http';
 const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 });
+
+if (!hasTlsCertificates) {
+  rooms.log('HTTPS no configurado; el celular no podrá acceder a la cámara.');
+}
 
 app.get('/health', (_req, res) => {
   res.json({
@@ -118,8 +141,11 @@ const dedupeCleanup = setInterval(() => {
 dedupeCleanup.unref?.();
 
 server.listen(PORT, () => {
-  rooms.log(`Servidor HTTP/WebSocket escuchando en el puerto ${PORT} (sesión ${SESSION_ID}).`);
-  rooms.log(`Interfaz web: http://localhost:${PORT}`);
+  rooms.log(
+    `Servidor ${hasTlsCertificates ? 'HTTPS' : 'HTTP'}/WebSocket escuchando ` +
+      `en el puerto ${PORT} (sesión ${SESSION_ID}).`
+  );
+  rooms.log(`Interfaz web: ${protocol}://localhost:${PORT}`);
   rooms.log(`Rutas: / (clientes) y ${PEER_PATH} (comunicación entre nodos).`);
 
   if (rooms.outboundPeers.size === 0) {

@@ -2,7 +2,7 @@
 
 Chat de texto 1 a 1 **directo entre navegadores** mediante `RTCDataChannel` (P2P), sobre dos nodos Docker (`nodo-a` y `nodo-b`). El WebSocket ya **no transporta el chat**: se usa solo para registro, presencia, señalización WebRTC (`offer`/`answer`/`candidate`) y como **fallback** si el canal P2P no está disponible.
 
-La comunicación entre servidores sigue usando WebSocket sobre los nombres DNS internos de Docker Compose (`ws://nodo-a:3000/peer` y `ws://nodo-b:3000/peer`). No se usa `localhost` para el enlace entre nodos.
+La comunicación entre servidores usa WebSocket sobre los nombres DNS internos de Docker Compose (`ws://` sin certificados y `wss://` cuando HTTPS está configurado). No se usa `localhost` para el enlace entre nodos.
 
 ## Arquitectura
 
@@ -250,8 +250,8 @@ docker compose ps
 
 | Nodo | Puerto interno | Puerto del host | Interfaz |
 |---|---|---|---|
-| `nodo-a` | 3000 | 3000 | `http://localhost:3000` |
-| `nodo-b` | 3000 | 3001 | `http://localhost:3001` |
+| `nodo-a` | 3000 | 3000 | `http://localhost:3000` o `https://localhost:3000` |
+| `nodo-b` | 3000 | 3001 | `http://localhost:3001` o `https://localhost:3001` |
 
 Para pruebas reproducibles se puede fijar el usuario y el destinatario por query string:
 
@@ -259,6 +259,30 @@ Para pruebas reproducibles se puede fijar el usuario y el destinatario por query
 - Bob: `http://localhost:3001/?user=bob&target=alice`
 
 El identificador también se guarda en `localStorage` y puede cambiarse con el botón ✎ de la barra superior.
+
+### HTTPS y acceso a cámara desde la LAN
+
+Desde la raíz del proyecto, crea certificados autofirmados para habilitar HTTPS. Si no existen ambos certificados, el servidor conserva HTTP y avisa que el acceso a la cámara desde celulares no estará disponible:
+
+```bash
+mkdir certs
+openssl genrsa -out certs/server.key 2048
+openssl req -new -key certs/server.key -out certs/server.csr
+openssl x509 -req -days 365 -in certs/server.csr -signkey certs/server.key -out certs/server.crt
+```
+
+Docker monta `./certs` como solo lectura en ambos nodos. Reconstruye y reinicia los servicios:
+
+```bash
+docker compose down
+docker compose up --build
+```
+
+En la PC, abre `https://localhost:3000` (o `https://localhost:3001`) y acepta la advertencia del certificado autofirmado. Desde un celular conectado a la misma LAN, abre `https://IP_DE_TU_PC:3000` o `https://IP_DE_TU_PC:3001`, acepta también la advertencia y concede permisos de cámara y micrófono. Puedes obtener la IP LAN con `ipconfig` en Windows.
+
+El cliente selecciona `wss://` automáticamente al abrir la página por HTTPS. Los clientes WebSocket entre nodos también usan `wss://` cuando ambos certificados están disponibles. Si necesitas rutas distintas a las predeterminadas, configura `TLS_KEY` y `TLS_CERT`; en Docker deben apuntar a archivos dentro del contenedor.
+
+El certificado es autofirmado y sirve para desarrollo en una red de confianza; no lo uses como certificado público. No compartas ni subas `certs/server.key`.
 
 ## Uso de la interfaz
 
@@ -493,6 +517,8 @@ curl http://localhost:3000/health
 |---|---|---|
 | `PORT` | `3000` | Puerto interno HTTP/WebSocket. |
 | `NODE_NAME` | `nodo-local` | Nombre del nodo. |
+| `TLS_KEY` | `./certs/server.key` | Ruta a la clave privada TLS; relativa al directorio de ejecución o absoluta. |
+| `TLS_CERT` | `./certs/server.crt` | Ruta al certificado TLS; relativa al directorio de ejecución o absoluta. |
 | `PEER_NODES` | vacío | Nodos con los que abrir enlace, separados por coma. Compose usa `nodo-b`/`nodo-a`. |
 | `PEER_URLS` | vacío | URLs explícitas para pruebas locales, p. ej. `nodo-b=ws://127.0.0.1:4200/peer`. |
 | `ACK_TIMEOUT_MS` | `5000` | Espera máxima del `peer-ack`. |
