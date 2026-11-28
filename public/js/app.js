@@ -7,11 +7,14 @@ import {
   clearLastDisconnectedPeer,
   closeAllPeerConnections,
   configureWebRTC,
+  addLocalTracks,
+  onRemoteTrack,
   lastDisconnectedPeer,
   logP2P,
   p2pStates,
   preparePeerForTarget,
   reconcilePeerConnections,
+  removeLocalTracks,
   renderActiveP2PState,
 } from './webrtc.js';
 import {
@@ -65,7 +68,16 @@ const elements = {
   p2pStateLabel: document.getElementById('p2p-state-label'),
   testCamera: document.getElementById('test-camera'),
   localVideo: document.getElementById('localVideo'),
+  remoteVideo: document.getElementById('remoteVideo'),
+  callButton: document.getElementById('btn-call'),
+  hangupButton: document.getElementById('btn-hangup'),
+  muteButton: document.getElementById('btn-mute'),
+  cameraButton: document.getElementById('btn-camera'),
 };
+const localVideoTile = elements.localVideo.closest('.video-tile');
+const remoteVideoTile = elements.remoteVideo.closest('.video-tile');
+const remoteVideoElements = new Map();
+const mediaSupported = Media.isSupported();
 
 function normalizeUserId(value) {
   if (typeof value !== 'string') return null;
@@ -99,6 +111,9 @@ let offlineNotified = false;
 let isUnloading = false;
 let registered = false;
 let directory = [];
+let localStream = null;
+let mediaRequest = null;
+const callTargets = new Set();
 
 function loadSelectedTargets() {
   const serialized = readStorage(TARGETS_STORAGE_KEY);
@@ -220,6 +235,181 @@ function renderPeerStatus(peers) {
     connected.length > 0 ? `Enlaces: ${connected.join(', ')}` : 'Sin enlaces';
 }
 
+function setControlLabel(button, label) {
+  for (const child of button.childNodes) {
+    if (child.nodeType !== Node.TEXT_NODE || !child.textContent.trim()) continue;
+    child.textContent = label;
+    return;
+  }
+}
+
+function updateRemoteVideoTile(video, target, stream) {
+  const tile = video.closest('.video-tile');
+  const placeholder = tile.querySelector('.video-placeholder');
+  const videoTrack = stream.getVideoTracks().find(
+    (track) => track.readyState === 'live' && !track.muted
+  );
+
+  tile.dataset.peerId = target;
+  tile.setAttribute('aria-label', `Video del par ${target}`);
+  tile.querySelector('.video-tile__label').textContent = target;
+  placeholder.querySelector('.video-placeholder__title').textContent = target;
+  placeholder.querySelector('.video-placeholder__hint').textContent = videoTrack
+    ? 'Video conectado'
+    : 'Esperando video';
+  tile.classList.toggle('video-tile--remote-active', Boolean(videoTrack));
+}
+
+function createRemoteVideo(target) {
+  let video;
+
+  if (!elements.remoteVideo.dataset.peerId) {
+    video = elements.remoteVideo;
+  } else {
+    const tile = document.createElement('article');
+    tile.className = 'video-tile';
+    tile.setAttribute('aria-label', `Video del par ${target}`);
+
+    video = document.createElement('video');
+    video.autoplay = true;
+    video.playsInline = true;
+
+    const placeholder = remoteVideoTile.querySelector('.video-placeholder').cloneNode(true);
+    placeholder.querySelector('.video-placeholder__title').textContent = target;
+    placeholder.querySelector('.video-placeholder__hint').textContent = 'Esperando video';
+
+    const label = document.createElement('span');
+    label.className = 'video-tile__label';
+    label.textContent = target;
+
+    tile.append(video, placeholder, label);
+    remoteVideoTile.parentElement.append(tile);
+  }
+
+  video.dataset.peerId = target;
+  remoteVideoElements.set(target, video);
+  return video;
+}
+
+function showRemoteVideo(target, stream) {
+  const video = remoteVideoElements.get(target) ?? createRemoteVideo(target);
+  video.srcObject = stream;
+  updateRemoteVideoTile(video, target, stream);
+
+  const playPromise = video.play();
+  if (playPromise && typeof playPromise.catch === 'function') {
+    playPromise.catch((error) => {
+      console.warn(`No se pudo reproducir el video remoto de ${target}:`, error);
+    });
+  }
+}
+
+function resetRemoteVideo(video) {
+  const tile = video.closest('.video-tile');
+  video.srcObject = null;
+  delete video.dataset.peerId;
+
+  if (video === elements.remoteVideo) {
+    tile.classList.remove('video-tile--remote-active');
+    tile.removeAttribute('data-peer-id');
+    tile.setAttribute('aria-label', 'Video del par remoto');
+    tile.querySelector('.video-placeholder__title').textContent = 'Par remoto';
+    tile.querySelector('.video-placeholder__hint').textContent = 'Esperando conexión';
+    tile.querySelector('.video-tile__label').textContent = 'Remoto';
+    return;
+  }
+
+  tile.remove();
+}
+
+function removeRemoteVideo(target) {
+  const video = remoteVideoElements.get(target);
+  if (!video) return;
+
+  remoteVideoElements.delete(target);
+  const wasPrimary = video === elements.remoteVideo;
+  resetRemoteVideo(video);
+
+  if (!wasPrimary) return;
+
+  const nextEntry = remoteVideoElements.entries().next().value;
+  if (!nextEntry) return;
+
+  const [nextTarget, nextVideo] = nextEntry;
+  const nextStream = nextVideo.srcObject;
+  remoteVideoElements.delete(nextTarget);
+  resetRemoteVideo(nextVideo);
+  remoteVideoElements.set(nextTarget, elements.remoteVideo);
+  showRemoteVideo(nextTarget, nextStream);
+}
+
+function handleRemoteTrack(target, stream) {
+  const hasLiveVideo = stream.getVideoTracks().some(
+    (track) => track.readyState === 'live' && !track.muted
+  );
+  if (!hasLiveVideo) {
+    removeRemoteVideo(target);
+    return;
+  }
+
+  showRemoteVideo(target, stream);
+}
+
+function updateLocalPreview() {
+  if (!localStream) return;
+  Media.attachLocalVideo(elements.localVideo, localStream);
+  localVideoTile.classList.add('video-tile--local-active');
+  setControlLabel(elements.testCamera, 'Detener cámara');
+}
+
+async function ensureLocalStream() {
+  if (localStream) return localStream;
+  if (!mediaRequest) mediaRequest = Media.getUserMedia();
+
+  try {
+    localStream = await mediaRequest;
+    updateLocalPreview();
+    return localStream;
+  } finally {
+    mediaRequest = null;
+  }
+}
+
+function stopLocalStream() {
+  if (localStream) Media.stopStream(localStream);
+  localStream = null;
+  elements.localVideo.srcObject = null;
+  localVideoTile.classList.remove('video-tile--local-active');
+  setControlLabel(elements.testCamera, 'Probar cámara');
+  setControlLabel(elements.muteButton, 'Mutear');
+  setControlLabel(elements.cameraButton, 'Apagar cámara');
+}
+
+function setCallControls(active) {
+  elements.callButton.disabled = !mediaSupported;
+  elements.hangupButton.disabled = !active;
+  elements.muteButton.disabled = !active || !localStream;
+  elements.cameraButton.disabled = !active || !localStream;
+  elements.testCamera.disabled = !mediaSupported || active;
+
+  const audioEnabled = Media.getAudioTrack(localStream)?.enabled !== false;
+  const cameraEnabled = Media.getVideoTrack(localStream)?.enabled !== false;
+  setControlLabel(elements.callButton, active ? 'Añadir a llamada' : 'Iniciar llamada');
+  setControlLabel(elements.muteButton, audioEnabled ? 'Mutear' : 'Activar micrófono');
+  setControlLabel(elements.cameraButton, cameraEnabled ? 'Apagar cámara' : 'Encender cámara');
+  setControlLabel(elements.testCamera, localStream ? 'Detener cámara' : 'Probar cámara');
+  elements.muteButton.title = audioEnabled ? 'Mutear micrófono' : 'Activar micrófono';
+  elements.cameraButton.title = cameraEnabled ? 'Apagar cámara' : 'Encender cámara';
+
+  elements.callButton.title = active
+    ? 'Añadir los peers seleccionados a la llamada'
+    : 'Iniciar una llamada con los peers seleccionados';
+}
+
+function registerRemoteTrackHandler(target) {
+  onRemoteTrack(target, handleRemoteTrack);
+}
+
 // ------------------------------------------------------------- WebRTC P2P
 
 function onWelcome(message) {
@@ -244,6 +434,10 @@ function onPresence(message) {
   const onlineTargets = new Set(
     directory.filter((user) => user.userId !== senderId).map((user) => user.userId)
   );
+  const disconnectedCallTargets = [...callTargets].filter((target) => !onlineTargets.has(target));
+  const disconnectedVideoTargets = [...remoteVideoElements.keys()].filter(
+    (target) => !onlineTargets.has(target)
+  );
   let selectionChanged = false;
   for (const target of selectedTargets) {
     if (!onlineTargets.has(target)) {
@@ -254,6 +448,17 @@ function onPresence(message) {
   if (selectionChanged) persistSelectedTargets();
 
   reconcilePeerConnections();
+  for (const target of disconnectedCallTargets) callTargets.delete(target);
+  for (const target of disconnectedVideoTargets) removeRemoteVideo(target);
+  if (disconnectedCallTargets.length > 0 && callTargets.size === 0) {
+    stopLocalStream();
+    setCallControls(false);
+  }
+
+  for (const user of directory) {
+    if (user.userId !== senderId) registerRemoteTrackHandler(user.userId);
+  }
+
   renderDirectory();
   renderPeerStatus(message.peers);
 }
@@ -333,7 +538,14 @@ function connect() {
     setConnectionState('offline');
 
     // Sin WebSocket no hay señalización: se cierran y limpian todas las pc.
+    const hadActiveCall = callTargets.size > 0;
     closeAllPeerConnections();
+    callTargets.clear();
+    for (const target of [...remoteVideoElements.keys()]) removeRemoteVideo(target);
+    if (hadActiveCall) {
+      stopLocalStream();
+      setCallControls(false);
+    }
 
     directory = [];
     renderDirectory();
@@ -376,46 +588,96 @@ configureChat({
   normalizeUserId,
 });
 
-let localLocalStream = null;
-
-if (!Media.isSupported()) {
+if (!mediaSupported) {
   addSystemMessage(
     'Tu navegador no soporta captura de medios o no estás en un contexto seguro (HTTPS o localhost)'
   );
   elements.testCamera.disabled = true;
   elements.testCamera.title =
     'La captura requiere un navegador compatible y un contexto seguro (HTTPS o localhost)';
-} else {
-  elements.testCamera.addEventListener('click', async () => {
-    if (localLocalStream) {
-      Media.stopStream(localLocalStream);
-      localLocalStream = null;
-      elements.localVideo.srcObject = null;
-      elements.localVideo.closest('.video-tile').classList.remove('video-tile--local-active');
-      elements.testCamera.textContent = 'Probar cámara';
-      return;
-    }
-
-    elements.testCamera.disabled = true;
-    try {
-      localLocalStream = await Media.getUserMedia();
-      Media.attachLocalVideo(elements.localVideo, localLocalStream);
-      elements.localVideo.closest('.video-tile').classList.add('video-tile--local-active');
-      elements.testCamera.textContent = 'Detener cámara';
-    } catch (error) {
-      if (localLocalStream) Media.stopStream(localLocalStream);
-      localLocalStream = null;
-      elements.localVideo.srcObject = null;
-      elements.localVideo.closest('.video-tile').classList.remove('video-tile--local-active');
-      addSystemMessage(error.message);
-    } finally {
-      elements.testCamera.disabled = false;
-    }
-  });
 }
 
-window.addEventListener('beforeunload', () => {
-  if (localLocalStream) Media.stopStream(localLocalStream);
+setCallControls(false);
+
+elements.testCamera.addEventListener('click', async () => {
+  if (localStream) {
+    stopLocalStream();
+    return;
+  }
+
+  elements.testCamera.disabled = true;
+  try {
+    await ensureLocalStream();
+  } catch (error) {
+    addSystemMessage(error.message);
+  } finally {
+    elements.testCamera.disabled = !mediaSupported || callTargets.size > 0;
+  }
+});
+
+elements.callButton.addEventListener('click', async () => {
+  const targets = [...selectedTargets].filter((target) => target !== senderId);
+  if (targets.length === 0) {
+    addSystemMessage('Selecciona al menos un peer antes de iniciar la llamada.');
+    return;
+  }
+
+  elements.callButton.disabled = true;
+  elements.testCamera.disabled = true;
+  try {
+    await ensureLocalStream();
+
+    for (const target of targets) {
+      try {
+        registerRemoteTrackHandler(target);
+        addLocalTracks(target, localStream);
+        callTargets.add(target);
+      } catch (error) {
+        addSystemMessage(`No se pudo iniciar la llamada con ${target}: ${error.message}`);
+      }
+    }
+  } catch (error) {
+    addSystemMessage(error.message);
+  } finally {
+    setCallControls(callTargets.size > 0);
+  }
+});
+
+elements.hangupButton.addEventListener('click', () => {
+  for (const target of callTargets) {
+    try {
+      removeLocalTracks(target);
+    } catch (error) {
+      logP2P(`No se pudieron quitar los tracks locales de ${target}: ${error.message}`);
+    }
+  }
+
+  callTargets.clear();
+  for (const target of [...remoteVideoElements.keys()]) removeRemoteVideo(target);
+  stopLocalStream();
+  setCallControls(false);
+});
+
+elements.muteButton.addEventListener('click', () => {
+  const enabled = Media.toggleTrack(Media.getAudioTrack(localStream));
+  if (enabled === null) {
+    addSystemMessage('No hay un track de audio local para mutear.');
+    return;
+  }
+
+  setControlLabel(elements.muteButton, enabled ? 'Mutear' : 'Activar micrófono');
+  elements.muteButton.title = enabled ? 'Mutear micrófono' : 'Activar micrófono';
+});
+
+elements.cameraButton.addEventListener('click', () => {
+  const enabled = Media.toggleTrack(Media.getVideoTrack(localStream));
+  if (enabled === null) {
+    addSystemMessage('No hay un track de video local para apagar.');
+    return;
+  }
+
+  setControlLabel(elements.cameraButton, enabled ? 'Apagar cámara' : 'Encender cámara');
+  elements.cameraButton.title = enabled ? 'Apagar cámara' : 'Encender cámara';
 });
 
 loadConversations();
@@ -462,6 +724,14 @@ elements.clearHistory.addEventListener('click', clearHistory);
 window.addEventListener('beforeunload', () => {
   isUnloading = true;
   window.clearTimeout(reconnectTimer);
+  for (const target of callTargets) {
+    try {
+      removeLocalTracks(target);
+    } catch (error) {
+      logP2P(`No se pudieron quitar los tracks locales de ${target} al cerrar: ${error.message}`);
+    }
+  }
+  if (localStream) Media.stopStream(localStream);
   closeAllPeerConnections();
   socket?.close();
 });

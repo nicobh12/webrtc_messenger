@@ -45,6 +45,10 @@ export const pendingCandidates = new Map();
 export const p2pStates = new Map();
 /** userId -> { polite, makingOffer, ignoreOffer, isSettingRemoteAnswerPending, waiters }. */
 export const peerMeta = new Map();
+/** userId -> MediaStream recibido por la RTCPeerConnection. */
+export const remoteStreams = new Map();
+
+const remoteTrackCallbacks = new Map();
 /** Último par cuya conexión P2P se perdió (para mostrarlo en el indicador). */
 export let lastDisconnectedPeer = '';
 
@@ -205,8 +209,16 @@ export function createPeerConnection(target) {
 
   const pc = new RTCPeerConnection({ iceServers });
 
-  pc.ontrack = () => {
-    // Sin medios en esta fase: audio/video llegan en la Fase 5.
+  pc.ontrack = (event) => {
+    const stream = event.streams?.[0];
+    if (!stream) return;
+
+    remoteStreams.set(target, stream);
+    const notify = () => remoteTrackCallbacks.get(target)?.(target, stream);
+    event.track?.addEventListener('mute', notify);
+    event.track?.addEventListener('unmute', notify);
+    event.track?.addEventListener('ended', notify);
+    notify();
   };
 
   pc.onicecandidate = ({ candidate }) => {
@@ -266,6 +278,43 @@ export function ensurePeerConnection(target) {
   }
 
   return pc;
+}
+
+export function addLocalTracks(target, stream) {
+  const pc = ensurePeerConnection(target);
+  if (!pc) {
+    throw new Error(`No se pudo obtener la conexión WebRTC para ${target}.`);
+  }
+
+  for (const track of stream.getTracks()) {
+    const alreadyAdded = pc.getSenders().some((sender) => sender.track === track);
+    if (!alreadyAdded) pc.addTrack(track, stream);
+  }
+
+  return pc;
+}
+
+export function removeLocalTracks(target) {
+  const pc = peerConnections.get(target);
+  if (!pc) return;
+
+  for (const sender of pc.getSenders()) {
+    if (sender.track) pc.removeTrack(sender);
+  }
+}
+
+export function onRemoteTrack(target, callback) {
+  if (typeof callback !== 'function') {
+    throw new TypeError('El callback de video remoto debe ser una función.');
+  }
+
+  remoteTrackCallbacks.set(target, callback);
+  const stream = remoteStreams.get(target);
+  if (stream) callback(target, stream);
+}
+
+export function getRemoteStream(target) {
+  return remoteStreams.get(target) ?? null;
 }
 
 /** Conecta de forma proactiva al destinatario activo (mejora el indicador P2P). */
@@ -341,6 +390,7 @@ export function closePeerConnection(target) {
 
   dataChannels.delete(target);
   pendingCandidates.delete(target);
+  remoteStreams.delete(target);
   peerConnections.delete(target);
   peerMeta.delete(target);
 

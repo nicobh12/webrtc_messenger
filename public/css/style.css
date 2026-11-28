@@ -322,8 +322,8 @@ body {
   background: var(--plum);
 }
 
-/* Cámara remota */
-.video-tile:last-child {
+/* Cámaras remotas */
+.video-tile:not(:first-child) {
   background: var(--ink);
 }
 
@@ -344,6 +344,10 @@ body {
 }
 
 .video-tile--local-active .video-placeholder {
+  display: none;
+}
+
+.video-tile--remote-active .video-placeholder {
   display: none;
 }
 
