@@ -358,7 +358,7 @@ function chatError(socket, messageId, target, reason, detail) {
 }
 
 function handleClientChat(socket, message, clientId) {
-  // Compatibilidad con la Fase 3: si el cliente no se registró, se usa "sender".
+  
   if (!socket.__userId) {
     const fallback =
       normalizeUserId(message.sender) || `anon-${crypto.randomBytes(3).toString('hex')}`;

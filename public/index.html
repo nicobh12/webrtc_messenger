@@ -68,7 +68,7 @@
                 Transmisión P2P de audio y video entre peers seleccionados.
               </p>
             </div>
-            <span class="badge">Fase 5</span>
+            <span class="badge">Zona de Llamada</span>
           </div>
 
           <div class="video-grid">
@@ -110,7 +110,7 @@
               type="button"
               class="control control--primary"
               id="btn-call"
-              title="Disponible en la Fase 5 (WebRTC)"
+              title="Conectarse con el par remoto"
               disabled
             >
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -123,7 +123,7 @@
               type="button"
               class="control control--danger"
               id="btn-hangup"
-              title="Disponible en la Fase 5 (WebRTC)"
+              title="Colgar la llamada activa"
               disabled
             >
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -137,7 +137,7 @@
               type="button"
               class="control"
               id="btn-mute"
-              title="Disponible en la Fase 5 (WebRTC)"
+              title="Silenciar el micrófono"
               disabled
             >
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -153,7 +153,7 @@
               type="button"
               class="control"
               id="btn-camera"
-              title="Disponible en la Fase 5 (WebRTC)"
+              title="Apagar la cámara"
               disabled
             >
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -179,7 +179,7 @@
               <button class="chat-history-clear" id="clear-history" type="button">
                 Borrar historial
               </button>
-              <span class="badge badge--live">RTCDataChannel</span>
+              <span class="badge badge--live">CHAT</span>
             </div>
           </div>
 
@@ -241,8 +241,7 @@
           </form>
 
           <p class="chat-note">
-            Fase 5: el chat viaja por RTCDataChannel (P2P). El WebSocket se usa para
-            señalización (offer/answer/candidate) y como fallback.
+            El chat se realiza mediante un canal de datos P2P (RTCDataChannel) que permite la comunicación directa entre los nodos conectados. Los mensajes se envían de manera segura y eficiente, sin necesidad de pasar por un servidor intermedio.
           </p>
         </aside>
       </main>

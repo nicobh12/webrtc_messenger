@@ -1,7 +1,11 @@
 'use strict';
 
 const DEFAULT_CONSTRAINTS = {
-  audio: true,
+  audio: {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+  },
   video: {
     width: { ideal: 1280 },
     height: { ideal: 720 },
