@@ -131,8 +131,11 @@ function welcomePayload(userId) {
 function registerUser(socket, userId) {
   if (socket.__userId === userId) {
     sendJson(socket, welcomePayload(userId));
-    return;
+    return true;
   }
+
+  const existingSockets = localUsers.get(userId);
+  if (existingSockets && !existingSockets.has(socket)) return false;
 
   if (socket.__userId) {
     unregisterUser(socket);
@@ -160,6 +163,26 @@ function registerUser(socket, userId) {
     if (hooks.broadcastPeerPresence) hooks.broadcastPeerPresence('join', userId);
     broadcastPresence();
   }
+
+  return true;
+}
+
+function rejectLocalUser(userId, detail) {
+  const sockets = localUsers.get(userId);
+  if (!sockets) return false;
+
+  for (const socket of [...sockets]) {
+    sendJson(socket, {
+      type: 'error',
+      code: 'duplicate-user-id',
+      detail,
+      ts: Date.now(),
+    });
+    unregisterUser(socket);
+    socket.close(1008, 'Identificador de usuario duplicado');
+  }
+
+  return true;
 }
 
 function unregisterUser(socket) {
@@ -207,6 +230,7 @@ module.exports = {
   sendToLocalUser,
   sendHello,
   registerUser,
+  rejectLocalUser,
   unregisterUser,
   get presenceSeq() {
     return presenceSeq;

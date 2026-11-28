@@ -40,6 +40,7 @@ const MAX_USER_ID_LENGTH = 64;
 const USER_ID_PATTERN = new RegExp(`^[A-Za-z0-9._-]{1,${MAX_USER_ID_LENGTH}}$`);
 const USER_STORAGE_KEY = 'webrtc-messenger.userId';
 const TARGETS_STORAGE_KEY = 'webrtc-messenger.targets';
+const PENDING_USER_ID_CHANGE_KEY = 'webrtc-messenger.pendingUserIdChange';
 
 const STATUS_LABELS = {
   connecting: 'Conectando…',
@@ -102,6 +103,34 @@ function resolveUserId() {
   return generated;
 }
 
+function readPendingUserIdChange() {
+  try {
+    return window.sessionStorage.getItem(PENDING_USER_ID_CHANGE_KEY);
+  } catch (error) {
+    console.warn('No se pudo leer el cambio pendiente de identificador:', error);
+    return null;
+  }
+}
+
+function savePendingUserIdChange(previousId) {
+  try {
+    window.sessionStorage.setItem(PENDING_USER_ID_CHANGE_KEY, previousId);
+    return true;
+  } catch (error) {
+    console.warn('No se pudo guardar el cambio pendiente de identificador:', error);
+    window.alert('No se pudo preparar el cambio de identificador. No se realizó ningún cambio.');
+    return false;
+  }
+}
+
+function clearPendingUserIdChange() {
+  try {
+    window.sessionStorage.removeItem(PENDING_USER_ID_CHANGE_KEY);
+  } catch (error) {
+    console.warn('No se pudo limpiar el cambio pendiente de identificador:', error);
+  }
+}
+
 const senderId = resolveUserId();
 const selectedTargets = new Set();
 let socket = null;
@@ -109,6 +138,7 @@ let reconnectTimer = null;
 let hasConnected = false;
 let offlineNotified = false;
 let isUnloading = false;
+let registrationRejected = false;
 let registered = false;
 let directory = [];
 let localStream = null;
@@ -414,6 +444,7 @@ function registerRemoteTrackHandler(target) {
 
 function onWelcome(message) {
   registered = true;
+  if (readPendingUserIdChange()) clearPendingUserIdChange();
   elements.nodeName.textContent = message.node || '…';
   setConnectionState('online');
   onPresence(message);
@@ -505,6 +536,24 @@ function handleIncomingMessage(raw) {
       onSignalError(message);
       break;
     case 'error':
+      if (message.code === 'duplicate-user-id') {
+        registrationRejected = true;
+        const previousId = readPendingUserIdChange();
+        if (previousId) {
+          writeStorage(USER_STORAGE_KEY, previousId);
+          if (readStorage(USER_STORAGE_KEY) === previousId) {
+            clearPendingUserIdChange();
+            window.alert(
+              `No se puede asignar el ID "${senderId}" porque ya está ocupado. ` +
+                `Se conserva "${previousId}".`
+            );
+            window.location.reload();
+            return;
+          }
+        }
+
+        window.alert(`No se puede asignar el ID "${senderId}" porque ya está ocupado.`);
+      }
       addSystemMessage(`Error del servidor: ${message.detail || message.code}`);
       break;
     default:
@@ -536,6 +585,7 @@ function connect() {
     if (isUnloading) return;
 
     setConnectionState('offline');
+    if (registrationRejected) return;
 
     // Sin WebSocket no hay señalización: se cierran y limpian todas las pc.
     const hadActiveCall = callTargets.size > 0;
@@ -706,7 +756,20 @@ elements.changeUser.addEventListener('click', () => {
     return;
   }
 
+  if (normalized === senderId) return;
+
+  if (directory.some((user) => user.userId === normalized)) {
+    window.alert(`No se puede asignar el ID "${normalized}" porque ya está ocupado.`);
+    return;
+  }
+
+  if (!savePendingUserIdChange(senderId)) return;
   writeStorage(USER_STORAGE_KEY, normalized);
+  if (readStorage(USER_STORAGE_KEY) !== normalized) {
+    clearPendingUserIdChange();
+    window.alert('No se pudo guardar el nuevo identificador. No se realizó el cambio.');
+    return;
+  }
   window.location.reload();
 });
 

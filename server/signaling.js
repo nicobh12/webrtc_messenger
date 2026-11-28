@@ -22,6 +22,7 @@ const {
   sendToLocalUser,
   sendHello,
   registerUser,
+  rejectLocalUser,
   unregisterUser,
   presencePayload,
 } = rooms;
@@ -38,6 +39,12 @@ const seenPeerMessages = new Map();
 const pendingAcks = new Map();
 const pendingMulticasts = new Map();
 let shuttingDown = false;
+
+function compareNodeIds(left, right) {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
 
 function broadcastPeerPresence(event, userId) {
   const seq = rooms.incrementPresenceSeq();
@@ -56,6 +63,80 @@ function broadcastPeerPresence(event, userId) {
     for (const socket of sockets) {
       sendJson(socket, payload);
     }
+  }
+}
+
+function rejectClientRegistration(socket, userId, detail) {
+  sendJson(socket, {
+    type: 'error',
+    code: 'duplicate-user-id',
+    detail,
+    ts: Date.now(),
+  });
+  unregisterUser(socket);
+  socket.close(1008, 'Identificador de usuario duplicado');
+}
+
+function registerFallbackUser(socket, userId) {
+  const remoteNode = remoteUsers.get(userId);
+  if (remoteNode) {
+    rejectClientRegistration(
+      socket,
+      userId,
+      `El identificador "${userId}" ya está registrado en el nodo "${remoteNode}".`
+    );
+    return false;
+  }
+
+  if (!registerUser(socket, userId)) {
+    rejectClientRegistration(
+      socket,
+      userId,
+      `El identificador "${userId}" ya está registrado en este nodo.`
+    );
+    return false;
+  }
+
+  return true;
+}
+
+function sendUserConflict(nodeId, userId, winnerNode) {
+  for (const peerSocket of peerLinks.get(nodeId) ?? []) {
+    sendJson(peerSocket, {
+      type: 'peer-user-conflict',
+      node: NODE_NAME,
+      sessionId: SESSION_ID,
+      userId,
+      winnerNode,
+      ts: Date.now(),
+    });
+  }
+}
+
+function resolveUserOwnership(userId, incomingNode) {
+  const existingRemoteNode = remoteUsers.get(userId);
+  const owners = new Set([NODE_NAME, incomingNode, existingRemoteNode].filter(Boolean));
+  const winnerNode = [...owners].sort(compareNodeIds)[0];
+
+  for (const nodeId of owners) {
+    if (nodeId !== winnerNode && nodeId !== NODE_NAME) {
+      sendUserConflict(nodeId, userId, winnerNode);
+    }
+  }
+
+  if (winnerNode === NODE_NAME) {
+    if (existingRemoteNode) remoteUsers.delete(userId);
+    return;
+  }
+
+  remoteUsers.set(userId, winnerNode);
+  if (localUsers.has(userId)) {
+    rejectLocalUser(
+      userId,
+      `El identificador "${userId}" ya está registrado en el nodo "${winnerNode}".`
+    );
+  } else {
+    broadcastPresence();
   }
 }
 
@@ -193,7 +274,22 @@ function handleClientMessage(socket, message, clientId) {
         return;
       }
 
-      registerUser(socket, userId);
+      if (remoteUsers.has(userId)) {
+        rejectClientRegistration(
+          socket,
+          userId,
+          `El identificador "${userId}" ya está registrado en el nodo "${remoteUsers.get(userId)}".`
+        );
+        return;
+      }
+
+      if (!registerUser(socket, userId)) {
+        rejectClientRegistration(
+          socket,
+          userId,
+          `El identificador "${userId}" ya está registrado en este nodo.`
+        );
+      }
       return;
     }
 
@@ -247,7 +343,7 @@ function handleClientChat(socket, message, clientId) {
   if (!socket.__userId) {
     const fallback =
       normalizeUserId(message.sender) || `anon-${crypto.randomBytes(3).toString('hex')}`;
-    registerUser(socket, fallback);
+    if (!registerFallbackUser(socket, fallback)) return;
   }
 
   const sender = socket.__userId;
@@ -423,7 +519,7 @@ function handleClientMulticast(socket, message, clientId) {
   if (!socket.__userId) {
     const fallback =
       normalizeUserId(message.sender) || `anon-${crypto.randomBytes(3).toString('hex')}`;
-    registerUser(socket, fallback);
+    if (!registerFallbackUser(socket, fallback)) return;
   }
 
   const sender = socket.__userId;
@@ -701,6 +797,9 @@ function handlePeerMessage(socket, raw) {
     case 'peer-presence':
       handlePeerPresence(socket, message);
       break;
+    case 'peer-user-conflict':
+      handlePeerUserConflict(socket, message);
+      break;
     case 'peer-chat':
       handlePeerChat(socket, message);
       break;
@@ -751,12 +850,9 @@ function handlePeerHello(socket, message) {
   }
 
   for (const userId of users) {
-    if (localUsers.has(userId)) {
-      log(`Conflicto: "${userId}" está local y también en ${nodeId}; se mantiene el registro local.`);
-      continue;
-    }
-
-    if (remoteUsers.get(userId) !== nodeId) {
+    if (localUsers.has(userId) || (remoteUsers.has(userId) && remoteUsers.get(userId) !== nodeId)) {
+      resolveUserOwnership(userId, nodeId);
+    } else if (remoteUsers.get(userId) !== nodeId) {
       remoteUsers.set(userId, nodeId);
       changed = true;
     }
@@ -793,13 +889,12 @@ function handlePeerPresence(socket, message) {
   }
 
   if (message.event === 'join') {
-    if (localUsers.has(userId)) {
-      log(`Conflicto: "${userId}" ya está local; no se registra como remoto en ${nodeId}.`);
-      return;
+    if (localUsers.has(userId) || (remoteUsers.has(userId) && remoteUsers.get(userId) !== nodeId)) {
+      resolveUserOwnership(userId, nodeId);
+    } else if (remoteUsers.get(userId) !== nodeId) {
+      remoteUsers.set(userId, nodeId);
+      log(`Usuario "${userId}" conectado en ${nodeId}.`);
     }
-
-    remoteUsers.set(userId, nodeId);
-    log(`Usuario "${userId}" conectado en ${nodeId}.`);
   } else if (message.event === 'leave') {
     if (remoteUsers.get(userId) === nodeId) {
       remoteUsers.delete(userId);
@@ -811,6 +906,34 @@ function handlePeerPresence(socket, message) {
   }
 
   broadcastPresence();
+}
+
+function handlePeerUserConflict(socket, message) {
+  const nodeId = socket.__nodeId;
+  const userId = normalizeUserId(message.userId);
+  const winnerNode = normalizeUserId(message.winnerNode);
+  const known = remotePresence.get(nodeId);
+
+  if (
+    message.node !== nodeId ||
+    !winnerNode ||
+    compareNodeIds(winnerNode, NODE_NAME) >= 0 ||
+    (winnerNode !== nodeId && remoteUsers.get(userId) !== winnerNode) ||
+    !userId ||
+    (known && message.sessionId !== known.sessionId)
+  ) {
+    log(`Conflicto de usuario inválido o obsoleto recibido de ${nodeId}; ignorado.`);
+    return;
+  }
+
+  if (!localUsers.has(userId)) return;
+
+  remoteUsers.set(userId, nodeId);
+  rejectLocalUser(
+    userId,
+    `El identificador "${userId}" ya está registrado en el nodo "${nodeId}".`
+  );
+  log(`Registro local de "${userId}" rechazado; pertenece al nodo "${nodeId}".`);
 }
 
 function handlePeerChat(socket, message) {

@@ -56,6 +56,8 @@ Ejemplo con Alice y Carol en `nodo-a`, y Bob en `nodo-b`:
 
 La presencia se sincroniza con `peer-hello` (snapshot completo al abrir un enlace) y `peer-presence` (eventos `join`/`leave`). Cada mensaje lleva `sessionId` y `seq` para descartar snapshots o eventos obsoletos cuando hay reconexiones o enlaces duplicados.
 
+Los `userId` deben ser únicos entre los nodos conectados: el nodo rechaza un registro local duplicado y, si dos nodos aceptan el mismo ID durante una carrera, el nodo con nombre lexicográficamente menor conserva el registro. El cliente rechazado recibe `error` con `code: "duplicate-user-id"` y debe elegir otro ID.
+
 ### Chat 1 a 1 por `RTCDataChannel`
 
 El chat 1 a 1 se negocia una sola vez por interlocutor y luego viaja directo entre navegadores:
