@@ -166,3 +166,21 @@
 * **Uso de herramientas de IA:**
   * **OpenCode:** Apoyo en la refactorización del servidor, reorganización de la lógica de comunicación e implementación de la persistencia de conversaciones.
   * **GitHub Copilot:** Asistencia en la edición del código, ajustes de implementación y revisión de la integración entre los componentes del proyecto.
+
+### Entrada 8: 28 de noviembre de 2026
+
+* **Tiempo estimado:** 4.0 horas
+
+* **Actividades realizadas:**
+  * **Implementación de Video Local:**
+    * Integración de la funcionalidad de captura de video local mediante la API `getUserMedia`, permitiendo a los usuarios transmitir su video en tiempo real.
+    * Configuración de los permisos necesarios para acceder a la cámara y al micrófono, asegurando que la aplicación cumpla con las restricciones de seguridad del navegador.
+
+  * **Pruebas de transmisión de video:**
+    * Verificación del correcto funcionamiento de la captura de video local, asegurando que el flujo de video se muestre en la interfaz de usuario.
+
+  * ***Problemas y soluciones:**
+    * Al conectarse por red LAN, se identificó que la transmisión de video no funcionaba correctamente debido a restricciones de seguridad del navegador. Se posponen las pruebas de video en red LAN hasta implementar un servidor TURN que permita la transmisión de video a través de NAT y firewalls.
+
+  * **Uso de herramientas de IA:**
+    * **GitHub Copilot:** Asistencia en la implementación de la captura de video local y en la configuración de permisos para acceder a la cámara y al micrófono.

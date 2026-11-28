@@ -335,6 +335,18 @@ body {
   object-fit: cover;
 }
 
+#localVideo {
+  display: none;
+}
+
+.video-tile--local-active #localVideo {
+  display: block;
+}
+
+.video-tile--local-active .video-placeholder {
+  display: none;
+}
+
 .video-placeholder {
   position: relative;
   z-index: 1;

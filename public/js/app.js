@@ -1,5 +1,6 @@
 'use strict';
 
+import * as Media from './media.js';
 import { ICE_SERVERS, configureSignaling, onSignal, onSignalError, sendSignal } from './signaling.js';
 import {
   P2P_STATE_LABELS,
@@ -62,6 +63,8 @@ const elements = {
   sendButton: document.getElementById('chat-send'),
   p2pState: document.getElementById('p2p-state'),
   p2pStateLabel: document.getElementById('p2p-state-label'),
+  testCamera: document.getElementById('test-camera'),
+  localVideo: document.getElementById('localVideo'),
 };
 
 function normalizeUserId(value) {
@@ -371,6 +374,48 @@ configureChat({
   getSocket: () => socket,
   isRegistered: () => registered,
   normalizeUserId,
+});
+
+let localLocalStream = null;
+
+if (!Media.isSupported()) {
+  addSystemMessage(
+    'Tu navegador no soporta captura de medios o no estás en un contexto seguro (HTTPS o localhost)'
+  );
+  elements.testCamera.disabled = true;
+  elements.testCamera.title =
+    'La captura requiere un navegador compatible y un contexto seguro (HTTPS o localhost)';
+} else {
+  elements.testCamera.addEventListener('click', async () => {
+    if (localLocalStream) {
+      Media.stopStream(localLocalStream);
+      localLocalStream = null;
+      elements.localVideo.srcObject = null;
+      elements.localVideo.closest('.video-tile').classList.remove('video-tile--local-active');
+      elements.testCamera.textContent = 'Probar cámara';
+      return;
+    }
+
+    elements.testCamera.disabled = true;
+    try {
+      localLocalStream = await Media.getUserMedia();
+      Media.attachLocalVideo(elements.localVideo, localLocalStream);
+      elements.localVideo.closest('.video-tile').classList.add('video-tile--local-active');
+      elements.testCamera.textContent = 'Detener cámara';
+    } catch (error) {
+      if (localLocalStream) Media.stopStream(localLocalStream);
+      localLocalStream = null;
+      elements.localVideo.srcObject = null;
+      elements.localVideo.closest('.video-tile').classList.remove('video-tile--local-active');
+      addSystemMessage(error.message);
+    } finally {
+      elements.testCamera.disabled = false;
+    }
+  });
+}
+
+window.addEventListener('beforeunload', () => {
+  if (localLocalStream) Media.stopStream(localLocalStream);
 });
 
 loadConversations();
