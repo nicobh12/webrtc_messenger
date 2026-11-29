@@ -317,10 +317,11 @@ body {
   gap: 0.6rem;
   width: 100%;
   padding: 0.75rem;
-  border: 1px solid var(--border);
+  border: 1px solid rgba(149, 108, 20, 0.4);
   border-radius: 10px;
-  background: var(--panel-soft);
+  background: rgba(149, 108, 20, 0.12);
   color: var(--text);
+  box-shadow: 0 4px 16px rgba(149, 108, 20, 0.08);
 }
 
 #incoming-call[hidden] {
@@ -335,6 +336,23 @@ body {
   color: var(--text);
   font: inherit;
   font-weight: 600;
+  cursor: pointer;
+}
+
+#accept-call {
+  border-color: var(--success);
+  background: var(--success);
+  color: #fff;
+}
+
+#reject-call {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: #fff;
+}
+
+#incoming-call button:hover {
+  filter: brightness(1.08);
 }
 
 .video-area--idle .video-tile--local,
@@ -348,6 +366,10 @@ body {
 .video-area--idle #remote-videos,
 .video-area--incoming #remote-videos {
   display: none;
+}
+
+.video-area--idle, .video-area--incoming {
+  justify-content: center;
 }
 
 .video-area--one-to-one #remote-videos {
@@ -535,8 +557,8 @@ video {
 }
 
 .control:not(:disabled):hover {
-  border-color: #3a4a72;
-  background: #1d2a4e;
+  border-color: var(--accent);
+  background: var(--plum);
   transform: translateY(-1px);
 }
 
@@ -554,6 +576,16 @@ video {
   border-color: rgba(255, 107, 107, 0.3);
   background: rgba(255, 107, 107, 0.1);
   color: #ffc4c4;
+}
+
+.control.is-calling {
+  border-color: var(--warning);
+  background: rgba(149, 108, 20, 0.12);
+}
+
+#start-call[hidden],
+#hangup[hidden] {
+  display: none;
 }
 
 /* ------------------------------------------------------------ Chat panel */

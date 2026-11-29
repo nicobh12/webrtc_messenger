@@ -32,6 +32,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const PEER_PATH = '/peer';
 const MAX_CHAT_LENGTH = 2000;
 const MAX_MESSAGE_ID_LENGTH = 100;
+const MAX_CALL_REASON_LENGTH = 100;
 const ACK_TIMEOUT_MS = Number(process.env.ACK_TIMEOUT_MS) || 5000;
 const RECONNECT_MIN_MS = Number(process.env.RECONNECT_MIN_MS) || 500;
 const RECONNECT_MAX_MS = Number(process.env.RECONNECT_MAX_MS) || 8000;
@@ -318,6 +319,14 @@ function handleClientMessage(socket, message, clientId) {
 
     case 'chat-multicast':
       handleClientMulticast(socket, message, clientId);
+      return;
+
+    case 'call-invite':
+    case 'call-accept':
+    case 'call-reject':
+    case 'call-hangup':
+    case 'call-busy':
+      handleClientCallControl(socket, message, clientId);
       return;
 
     // WebRTC: el WebSocket solo transporta señalización (Bloque C).
@@ -644,6 +653,13 @@ function resolveMulticastTarget(key, result) {
 /** Tipos de señalización aceptados desde un cliente (Bloque C). */
 
 const SIGNAL_TYPES = new Set(['offer', 'answer', 'candidate']);
+const CALL_CONTROL_TYPES = new Set([
+  'call-invite',
+  'call-accept',
+  'call-reject',
+  'call-hangup',
+  'call-busy',
+]);
 
 function isValidSignalPayload(message) {
   if (message.type === 'offer' || message.type === 'answer') {
@@ -784,6 +800,78 @@ function handleClientSignal(socket, message, clientId) {
   }
 
   log(`Señal ${message.type} de ${sender} reenviada a ${targetNode} para ${target}.`);
+}
+
+function handleClientCallControl(socket, message, clientId) {
+  const sender = socket.__userId;
+
+  if (!sender) {
+    sendJson(socket, {
+      type: 'error',
+      code: 'not-registered',
+      detail: 'El control de llamada requiere registro previo.',
+      ts: Date.now(),
+    });
+    return;
+  }
+
+  const target = normalizeUserId(message.target);
+  if (!target || target === sender || !CALL_CONTROL_TYPES.has(message.type)) {
+    sendJson(socket, {
+      type: 'error',
+      code: 'invalid-call-control',
+      detail: 'Destinatario o control de llamada inválido.',
+      ts: Date.now(),
+    });
+    return;
+  }
+
+  const control = {
+    type: message.type,
+    sender,
+    target,
+    ts: Date.now(),
+  };
+  if (message.type === 'call-reject' && typeof message.reason === 'string') {
+    control.reason = truncate(message.reason, MAX_CALL_REASON_LENGTH);
+  }
+
+  if (localUsers.has(target)) {
+    const recipients = sendToLocalUser(target, { ...control, fromNode: NODE_NAME });
+    if (recipients > 0) {
+      log(`Control ${message.type} de ${sender} (${clientId}) -> ${target} (local).`);
+      return;
+    }
+  }
+
+  const targetNode = remoteUsers.get(target);
+  if (!targetNode) {
+    log(`Control ${message.type} de ${sender} no entregado: ${target} está desconectado.`);
+    return;
+  }
+
+  const peerSocket = getPeerSocket(targetNode);
+  if (!peerSocket) {
+    log(`Control ${message.type} de ${sender} no entregado: enlace a ${targetNode} inactivo.`);
+    return;
+  }
+
+  const sent = sendJson(peerSocket, {
+    type: 'peer-signal',
+    signalType: message.type,
+    originNode: NODE_NAME,
+    sender,
+    target,
+    reason: control.reason,
+    ts: control.ts,
+  });
+
+  if (!sent) {
+    log(`Control ${message.type} de ${sender} no entregado: no se pudo escribir a ${targetNode}.`);
+    return;
+  }
+
+  log(`Control ${message.type} de ${sender} reenviado a ${targetNode} para ${target}.`);
 }
 
 // -------------------------------------------------------- Mensajes de nodos
@@ -1034,7 +1122,7 @@ function handlePeerChat(socket, message) {
 }
 
 /**
- * Reenvía offer/answer/candidate recibidos de otro nodo al usuario local.
+ * Reenvía señalización RTC y controles de llamada recibidos de otro nodo al usuario local.
  * Igual que peer-chat: un peer-signal NUNCA se reenvía a un tercer nodo.
  */
 function handlePeerSignal(socket, message) {
@@ -1044,7 +1132,11 @@ function handlePeerSignal(socket, message) {
   const sender = normalizeUserId(message.sender);
   const target = normalizeUserId(message.target);
 
-  if (!SIGNAL_TYPES.has(signalType) || !sender || !target) {
+  if (
+    (!SIGNAL_TYPES.has(signalType) && !CALL_CONTROL_TYPES.has(signalType)) ||
+    !sender ||
+    !target
+  ) {
     log(`peer-signal inválido de ${originNode}; se descarta.`);
     return;
   }
@@ -1067,6 +1159,9 @@ function handlePeerSignal(socket, message) {
 
   if (message.sdp) payload.sdp = message.sdp;
   if (message.candidate !== undefined) payload.candidate = message.candidate;
+  if (signalType === 'call-reject' && typeof message.reason === 'string') {
+    payload.reason = truncate(message.reason, MAX_CALL_REASON_LENGTH);
+  }
 
   const recipients = sendToLocalUser(target, payload);
 

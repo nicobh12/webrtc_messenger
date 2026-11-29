@@ -8,6 +8,7 @@ import {
   closeAllPeerConnections,
   configureWebRTC,
   addLocalTracks,
+  ensurePeerConnection,
   onRemoteTrack,
   lastDisconnectedPeer,
   logP2P,
@@ -74,8 +75,10 @@ const elements = {
   remoteVideoTemplate: document.getElementById('remote-video-template'),
   incomingCall: document.getElementById('incoming-call'),
   incomingCallFrom: document.getElementById('incoming-call-from'),
-  callButton: document.getElementById('btn-call'),
-  hangupButton: document.getElementById('btn-hangup'),
+  acceptCallButton: document.getElementById('accept-call'),
+  rejectCallButton: document.getElementById('reject-call'),
+  startCallButton: document.getElementById('start-call'),
+  hangupButton: document.getElementById('hangup'),
   muteButton: document.getElementById('btn-mute'),
   cameraButton: document.getElementById('btn-camera'),
 };
@@ -86,7 +89,7 @@ const mediaSupported = Media.isSupported();
 
 function updateVideoLayout() {
   const remoteCount = elements.remoteVideos.querySelectorAll('video').length;
-  const hasIncomingCall = [...callStates.values()].some((state) => state === 'ringing');
+  const hasIncomingCall = incomingInviteFrom !== null;
   const layoutClass =
     remoteCount === 0
       ? hasIncomingCall
@@ -108,19 +111,11 @@ function updateVideoLayout() {
   elements.videoArea.classList.add(layoutClass);
   elements.incomingCall.hidden = !hasIncomingCall;
 
-  const incomingTarget = [...callStates.entries()].find(([, state]) => state === 'ringing')?.[0];
-  elements.incomingCallFrom.textContent = incomingTarget ?? '';
+  elements.incomingCallFrom.textContent = incomingInviteFrom ?? '';
   localVideoTile.classList.toggle(
     'video-tile--local-visible',
-    Boolean(localStream) ||
-      callTargets.size > 0 ||
-      [...callStates.values()].some((state) => state === 'ringing' || state === 'in-call')
+    Boolean(localStream) || activePeer !== null || incomingInviteFrom !== null
   );
-}
-
-function setCallVisualState(target, state) {
-  callStates.set(target, state);
-  updateVideoLayout();
 }
 
 function normalizeUserId(value) {
@@ -186,7 +181,11 @@ let registered = false;
 let directory = [];
 let localStream = null;
 let mediaRequest = null;
-const callTargets = new Set();
+let activePeer = null;
+let incomingInviteFrom = null;
+let isAcceptingCall = false;
+let isStartingCall = false;
+let callStartAttempt = 0;
 
 function loadSelectedTargets() {
   const serialized = readStorage(TARGETS_STORAGE_KEY);
@@ -219,6 +218,7 @@ function setConnectionState(state) {
   elements.input.disabled = !isOnline;
   elements.targetInput.disabled = !isOnline;
   elements.sendButton.disabled = !isOnline;
+  updateCallUI();
 }
 
 function renderDirectory() {
@@ -357,7 +357,6 @@ function showRemoteVideo(target, stream) {
       console.warn(`No se pudo reproducir el video remoto de ${target}:`, error);
     });
   }
-  setCallVisualState(target, 'in-call');
 }
 
 function resetRemoteVideo(video) {
@@ -374,7 +373,6 @@ function removeRemoteVideo(target) {
 
   remoteVideoElements.delete(target);
   resetRemoteVideo(video);
-  if (!callTargets.has(target)) setCallVisualState(target, 'idle');
 }
 
 function handleRemoteTrack(target, stream) {
@@ -382,7 +380,6 @@ function handleRemoteTrack(target, stream) {
     (track) => track.readyState === 'live' && !track.muted
   );
   if (!hasLiveVideo) {
-    setCallVisualState(target, 'in-call');
     removeRemoteVideo(target);
     return;
   }
@@ -420,31 +417,324 @@ function stopLocalStream() {
   setControlLabel(elements.testCamera, 'Probar cámara');
   setControlLabel(elements.muteButton, 'Mutear');
   setControlLabel(elements.cameraButton, 'Apagar cámara');
+  updateCallUI();
 }
 
-function setCallControls(active) {
-  elements.callButton.disabled = !mediaSupported;
-  elements.hangupButton.disabled = !active;
-  elements.muteButton.disabled = !active || !localStream;
-  elements.cameraButton.disabled = !active || !localStream;
-  elements.testCamera.disabled = !mediaSupported || active;
+function updateCallUI() {
+  const state = activePeer ? callStates.get(activePeer) : 'idle';
+  const isCalling = state === 'calling';
+  const isInCall = state === 'in-call';
+  const isIncoming = incomingInviteFrom !== null;
 
   const audioEnabled = Media.getAudioTrack(localStream)?.enabled !== false;
   const cameraEnabled = Media.getVideoTrack(localStream)?.enabled !== false;
-  setControlLabel(elements.callButton, active ? 'Añadir a llamada' : 'Iniciar llamada');
+  elements.startCallButton.hidden = isInCall || isIncoming;
+  elements.startCallButton.disabled =
+    !mediaSupported || (!registered && !isCalling) || isStartingCall;
+  elements.startCallButton.classList.toggle('is-calling', isCalling);
+  elements.startCallButton.setAttribute('aria-busy', String(isCalling));
+  setControlLabel(
+    elements.startCallButton,
+    isCalling ? 'Cancelar llamada' : 'Iniciar videollamada'
+  );
+  elements.startCallButton.title = isCalling
+    ? 'Cancelar la llamada pendiente'
+    : 'Iniciar una videollamada con el destinatario seleccionado';
+
+  elements.hangupButton.hidden = !isInCall;
+  elements.hangupButton.disabled = !isInCall;
+  elements.acceptCallButton.disabled = isAcceptingCall;
+  elements.rejectCallButton.disabled = false;
+  elements.muteButton.disabled = !isInCall || !localStream;
+  elements.cameraButton.disabled = !isInCall || !localStream;
+  elements.testCamera.disabled =
+    !mediaSupported || isStartingCall || isCalling || isInCall || isIncoming;
+
   setControlLabel(elements.muteButton, audioEnabled ? 'Mutear' : 'Activar micrófono');
   setControlLabel(elements.cameraButton, cameraEnabled ? 'Apagar cámara' : 'Encender cámara');
   setControlLabel(elements.testCamera, localStream ? 'Detener cámara' : 'Probar cámara');
   elements.muteButton.title = audioEnabled ? 'Mutear micrófono' : 'Activar micrófono';
   elements.cameraButton.title = cameraEnabled ? 'Apagar cámara' : 'Encender cámara';
-
-  elements.callButton.title = active
-    ? 'Añadir los peers seleccionados a la llamada'
-    : 'Iniciar una llamada con los peers seleccionados';
 }
 
 function registerRemoteTrackHandler(target) {
   onRemoteTrack(target, handleRemoteTrack);
+}
+
+function isBusy() {
+  return (
+    activePeer !== null ||
+    [...callStates.values()].some((state) => state === 'calling' || state === 'in-call')
+  );
+}
+
+function sendCallControl(type, target, details = {}) {
+  if (!registered || !socket || socket.readyState !== WebSocket.OPEN) {
+    addSystemMessage('No hay conexión de señalización para controlar la llamada.');
+    return false;
+  }
+
+  try {
+    socket.send(JSON.stringify({ type, target, ...details }));
+    return true;
+  } catch (error) {
+    addSystemMessage(`No se pudo enviar el control de llamada: ${error.message}`);
+    return false;
+  }
+}
+
+function clearRemoteVideos() {
+  for (const target of [...remoteVideoElements.keys()]) removeRemoteVideo(target);
+}
+
+async function startCall(target) {
+  const peerId = normalizeUserId(target);
+  if (!peerId || peerId === senderId) {
+    addSystemMessage('Selecciona un destinatario válido para la llamada.');
+    return;
+  }
+
+  if (
+    (callStates.get(peerId) ?? 'idle') !== 'idle' ||
+    isBusy() ||
+    incomingInviteFrom !== null ||
+    isStartingCall
+  ) {
+    addSystemMessage('Ya estás en una llamada.');
+    return;
+  }
+
+  if (!registered || !mediaSupported) {
+    addSystemMessage('No se puede iniciar la llamada mientras no haya conexión o medios disponibles.');
+    return;
+  }
+
+  const attempt = ++callStartAttempt;
+  isStartingCall = true;
+  updateCallUI();
+  try {
+    await ensureLocalStream();
+  } catch (error) {
+    if (attempt === callStartAttempt) {
+      isStartingCall = false;
+      updateCallUI();
+    }
+    addSystemMessage(error.message);
+    return;
+  }
+
+  if (attempt !== callStartAttempt) return;
+  isStartingCall = false;
+  if (!registered || incomingInviteFrom !== null || activePeer !== null) {
+    updateCallUI();
+    return;
+  }
+
+  activePeer = peerId;
+  callStates.set(peerId, 'calling');
+  updateVideoLayout();
+  updateCallUI();
+
+  if (!sendCallControl('call-invite', peerId)) {
+    activePeer = null;
+    callStates.set(peerId, 'idle');
+    stopLocalStream();
+    updateCallUI();
+  }
+}
+
+function cancelCall(target) {
+  if (activePeer !== target || callStates.get(target) !== 'calling') return;
+
+  sendCallControl('call-hangup', target);
+  activePeer = null;
+  callStates.set(target, 'idle');
+  clearRemoteVideos();
+  stopLocalStream();
+  updateVideoLayout();
+  updateCallUI();
+}
+
+function onCallInvite(message) {
+  const from = normalizeUserId(message.sender);
+  if (!from || from === senderId || incomingInviteFrom === from) return;
+
+  if (isBusy() || incomingInviteFrom !== null || isStartingCall) {
+    sendCallControl('call-busy', from);
+    return;
+  }
+
+  incomingInviteFrom = from;
+  callStates.set(from, 'ringing');
+  updateVideoLayout();
+  updateCallUI();
+}
+
+async function acceptCall() {
+  const from = incomingInviteFrom;
+  if (!from || isAcceptingCall) return;
+
+  isAcceptingCall = true;
+  updateCallUI();
+
+  let accepted = false;
+  try {
+    await ensureLocalStream();
+    if (incomingInviteFrom !== from) {
+      if (activePeer === null) stopLocalStream();
+      return;
+    }
+
+    if (!sendCallControl('call-accept', from)) {
+      incomingInviteFrom = null;
+      callStates.set(from, 'idle');
+      stopLocalStream();
+      updateVideoLayout();
+      updateCallUI();
+      return;
+    }
+    accepted = true;
+
+    registerRemoteTrackHandler(from);
+    ensurePeerConnection(from);
+    addLocalTracks(from, localStream);
+    incomingInviteFrom = null;
+    activePeer = from;
+    callStates.set(from, 'in-call');
+    updateVideoLayout();
+    updateCallUI();
+  } catch (error) {
+    sendCallControl(
+      accepted ? 'call-hangup' : 'call-reject',
+      from,
+      accepted ? {} : { reason: 'media-error' }
+    );
+    try {
+      removeLocalTracks(from);
+    } catch (removeError) {
+      logP2P(`No se pudieron limpiar los tracks de ${from}: ${removeError.message}`);
+    }
+    incomingInviteFrom = null;
+    activePeer = null;
+    callStates.set(from, 'idle');
+    clearRemoteVideos();
+    stopLocalStream();
+    updateVideoLayout();
+    updateCallUI();
+    addSystemMessage(`No se pudo aceptar la llamada de ${from}: ${error.message}`);
+  } finally {
+    isAcceptingCall = false;
+    updateCallUI();
+  }
+}
+
+function rejectCall() {
+  const from = incomingInviteFrom;
+  if (!from) return;
+
+  sendCallControl('call-reject', from, { reason: 'declined' });
+  incomingInviteFrom = null;
+  isAcceptingCall = false;
+  callStates.set(from, 'idle');
+  if (activePeer === null) stopLocalStream();
+  updateVideoLayout();
+  updateCallUI();
+}
+
+function onCallAccept(message) {
+  const from = normalizeUserId(message.sender);
+  if (!from || activePeer !== from || callStates.get(from) !== 'calling') return;
+
+  try {
+    registerRemoteTrackHandler(from);
+    ensurePeerConnection(from);
+    addLocalTracks(from, localStream);
+    callStates.set(from, 'in-call');
+    updateVideoLayout();
+    updateCallUI();
+  } catch (error) {
+    sendCallControl('call-hangup', from);
+    try {
+      removeLocalTracks(from);
+    } catch (removeError) {
+      logP2P(`No se pudieron limpiar los tracks de ${from}: ${removeError.message}`);
+    }
+    activePeer = null;
+    callStates.set(from, 'idle');
+    clearRemoteVideos();
+    stopLocalStream();
+    updateCallUI();
+    addSystemMessage(`No se pudo conectar la llamada con ${from}: ${error.message}`);
+  }
+}
+
+function onCallReject(message) {
+  const from = normalizeUserId(message.sender);
+  if (!from || activePeer !== from || callStates.get(from) !== 'calling') return;
+
+  activePeer = null;
+  callStates.set(from, 'idle');
+  stopLocalStream();
+  updateCallUI();
+  addSystemMessage(`${from} rechazó la llamada`);
+}
+
+function onCallBusy(message) {
+  const from = normalizeUserId(message.sender);
+  if (!from || activePeer !== from || callStates.get(from) !== 'calling') return;
+
+  activePeer = null;
+  callStates.set(from, 'idle');
+  stopLocalStream();
+  updateCallUI();
+  addSystemMessage(`${from} está ocupado`);
+}
+
+function hangupCall() {
+  const target = activePeer;
+  if (!target || callStates.get(target) !== 'in-call') return;
+
+  sendCallControl('call-hangup', target);
+  try {
+    removeLocalTracks(target);
+  } catch (error) {
+    logP2P(`No se pudieron quitar los tracks locales de ${target}: ${error.message}`);
+  }
+
+  activePeer = null;
+  callStates.set(target, 'idle');
+  clearRemoteVideos();
+  stopLocalStream();
+  updateVideoLayout();
+  updateCallUI();
+}
+
+function onCallHangup(message, { disconnected = false } = {}) {
+  const from = normalizeUserId(message.sender);
+  if (!from) return;
+
+  const wasActivePeer = activePeer === from;
+  const wasIncomingInvite = incomingInviteFrom === from;
+  if (!wasActivePeer && !wasIncomingInvite) return;
+
+  try {
+    removeLocalTracks(from);
+  } catch (error) {
+    logP2P(`No se pudieron quitar los tracks locales de ${from}: ${error.message}`);
+  }
+
+  activePeer = null;
+  incomingInviteFrom = null;
+  isAcceptingCall = false;
+  callStates.set(from, 'idle');
+  clearRemoteVideos();
+  stopLocalStream();
+  updateVideoLayout();
+  updateCallUI();
+
+  if (wasActivePeer) {
+    addSystemMessage(disconnected ? `${from} se desconectó` : `${from} colgó`);
+  }
 }
 
 // ------------------------------------------------------------- WebRTC P2P
@@ -472,7 +762,10 @@ function onPresence(message) {
   const onlineTargets = new Set(
     directory.filter((user) => user.userId !== senderId).map((user) => user.userId)
   );
-  const disconnectedCallTargets = [...callTargets].filter((target) => !onlineTargets.has(target));
+  const disconnectedActivePeer =
+    activePeer && !onlineTargets.has(activePeer) ? activePeer : null;
+  const disconnectedIncomingPeer =
+    incomingInviteFrom && !onlineTargets.has(incomingInviteFrom) ? incomingInviteFrom : null;
   const disconnectedVideoTargets = [...remoteVideoElements.keys()].filter(
     (target) => !onlineTargets.has(target)
   );
@@ -486,15 +779,16 @@ function onPresence(message) {
   if (selectionChanged) persistSelectedTargets();
 
   reconcilePeerConnections();
-  for (const target of disconnectedCallTargets) {
-    callTargets.delete(target);
-    setCallVisualState(target, 'idle');
+  if (disconnectedActivePeer) {
+    onCallHangup({ sender: disconnectedActivePeer }, { disconnected: true });
+  } else if (disconnectedIncomingPeer) {
+    incomingInviteFrom = null;
+    callStates.set(disconnectedIncomingPeer, 'idle');
+    updateVideoLayout();
+    updateCallUI();
+    addSystemMessage(`${disconnectedIncomingPeer} se desconectó`);
   }
   for (const target of disconnectedVideoTargets) removeRemoteVideo(target);
-  if (disconnectedCallTargets.length > 0 && callTargets.size === 0) {
-    stopLocalStream();
-    setCallControls(false);
-  }
 
   for (const user of directory) {
     if (user.userId !== senderId) registerRemoteTrackHandler(user.userId);
@@ -536,22 +830,26 @@ function handleIncomingMessage(raw) {
       onChatMulticastAck(message);
       break;
     case 'offer':
-      setCallVisualState(message.sender, 'ringing');
-      onSignal(message).catch((error) => {
-        logP2P(`Señal ${message.type} fallida: ${error.message}`);
-        setCallVisualState(message.sender, 'idle');
-      });
-      break;
     case 'answer':
-      setCallVisualState(message.sender, 'in-call');
-      onSignal(message).catch((error) => {
-        logP2P(`Señal ${message.type} fallida: ${error.message}`);
-      });
-      break;
     case 'candidate':
       onSignal(message).catch((error) => {
         logP2P(`Señal ${message.type} fallida: ${error.message}`);
       });
+      break;
+    case 'call-invite':
+      onCallInvite(message);
+      break;
+    case 'call-accept':
+      onCallAccept(message);
+      break;
+    case 'call-reject':
+      onCallReject(message);
+      break;
+    case 'call-hangup':
+      onCallHangup(message);
+      break;
+    case 'call-busy':
+      onCallBusy(message);
       break;
     case 'signal-error':
       onSignalError(message);
@@ -609,17 +907,22 @@ function connect() {
     if (registrationRejected) return;
 
     // Sin WebSocket no hay señalización: se cierran y limpian todas las pc.
-    const hadActiveCall = callTargets.size > 0;
+    const hadActiveCall = activePeer !== null;
     closeAllPeerConnections();
-    callTargets.clear();
-    for (const target of [...remoteVideoElements.keys()]) removeRemoteVideo(target);
+    callStartAttempt += 1;
+    isStartingCall = false;
+    if (activePeer) callStates.set(activePeer, 'idle');
+    if (incomingInviteFrom) callStates.set(incomingInviteFrom, 'idle');
+    activePeer = null;
+    incomingInviteFrom = null;
+    isAcceptingCall = false;
+    clearRemoteVideos();
     callStates.clear();
-    updateVideoLayout();
     if (hadActiveCall) {
       stopLocalStream();
-      setCallControls(false);
-      updateVideoLayout();
     }
+    updateVideoLayout();
+    updateCallUI();
 
     directory = [];
     renderDirectory();
@@ -671,7 +974,7 @@ if (!mediaSupported) {
     'La captura requiere un navegador compatible y un contexto seguro (HTTPS o localhost)';
 }
 
-setCallControls(false);
+updateCallUI();
 updateVideoLayout();
 new MutationObserver(updateVideoLayout).observe(elements.remoteVideos, {
   childList: true,
@@ -690,54 +993,32 @@ elements.testCamera.addEventListener('click', async () => {
   } catch (error) {
     addSystemMessage(error.message);
   } finally {
-    elements.testCamera.disabled = !mediaSupported || callTargets.size > 0;
+    updateCallUI();
   }
 });
 
-elements.callButton.addEventListener('click', async () => {
+elements.startCallButton.addEventListener('click', async () => {
+  if (activePeer && callStates.get(activePeer) === 'calling') {
+    cancelCall(activePeer);
+    return;
+  }
+
   const targets = [...selectedTargets].filter((target) => target !== senderId);
   if (targets.length === 0) {
     addSystemMessage('Selecciona al menos un peer antes de iniciar la llamada.');
     return;
   }
-
-  elements.callButton.disabled = true;
-  elements.testCamera.disabled = true;
-  try {
-    await ensureLocalStream();
-
-    for (const target of targets) {
-      try {
-        registerRemoteTrackHandler(target);
-        addLocalTracks(target, localStream);
-        callTargets.add(target);
-        setCallVisualState(target, 'in-call');
-      } catch (error) {
-        addSystemMessage(`No se pudo iniciar la llamada con ${target}: ${error.message}`);
-      }
-    }
-  } catch (error) {
-    addSystemMessage(error.message);
-  } finally {
-    setCallControls(callTargets.size > 0);
-  }
-});
-
-elements.hangupButton.addEventListener('click', () => {
-  for (const target of callTargets) {
-    try {
-      removeLocalTracks(target);
-    } catch (error) {
-      logP2P(`No se pudieron quitar los tracks locales de ${target}: ${error.message}`);
-    }
+  if (targets.length > 1) {
+    addSystemMessage('Para llamada 1 a 1 selecciona un solo destinatario.');
+    return;
   }
 
-  callTargets.clear();
-  for (const target of [...callStates.keys()]) setCallVisualState(target, 'idle');
-  for (const target of [...remoteVideoElements.keys()]) removeRemoteVideo(target);
-  stopLocalStream();
-  setCallControls(false);
+  await startCall(targets[0]);
 });
+
+elements.hangupButton.addEventListener('click', hangupCall);
+elements.acceptCallButton.addEventListener('click', acceptCall);
+elements.rejectCallButton.addEventListener('click', rejectCall);
 
 elements.muteButton.addEventListener('click', () => {
   const enabled = Media.toggleTrack(Media.getAudioTrack(localStream));
@@ -818,11 +1099,14 @@ elements.clearHistory.addEventListener('click', clearHistory);
 window.addEventListener('beforeunload', () => {
   isUnloading = true;
   window.clearTimeout(reconnectTimer);
-  for (const target of callTargets) {
+  if (activePeer) sendCallControl('call-hangup', activePeer);
+  if (activePeer) {
     try {
-      removeLocalTracks(target);
+      removeLocalTracks(activePeer);
     } catch (error) {
-      logP2P(`No se pudieron quitar los tracks locales de ${target} al cerrar: ${error.message}`);
+      logP2P(
+        `No se pudieron quitar los tracks locales de ${activePeer} al cerrar: ${error.message}`
+      );
     }
   }
   if (localStream) Media.stopStream(localStream);
