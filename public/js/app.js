@@ -68,17 +68,60 @@ const elements = {
   p2pState: document.getElementById('p2p-state'),
   p2pStateLabel: document.getElementById('p2p-state-label'),
   testCamera: document.getElementById('test-camera'),
-  localVideo: document.getElementById('localVideo'),
-  remoteVideo: document.getElementById('remoteVideo'),
+  videoArea: document.getElementById('video-area'),
+  localVideo: document.getElementById('local-video'),
+  remoteVideos: document.getElementById('remote-videos'),
+  remoteVideoTemplate: document.getElementById('remote-video-template'),
+  incomingCall: document.getElementById('incoming-call'),
+  incomingCallFrom: document.getElementById('incoming-call-from'),
   callButton: document.getElementById('btn-call'),
   hangupButton: document.getElementById('btn-hangup'),
   muteButton: document.getElementById('btn-mute'),
   cameraButton: document.getElementById('btn-camera'),
 };
 const localVideoTile = elements.localVideo.closest('.video-tile');
-const remoteVideoTile = elements.remoteVideo.closest('.video-tile');
 const remoteVideoElements = new Map();
+const callStates = new Map();
 const mediaSupported = Media.isSupported();
+
+function updateVideoLayout() {
+  const remoteCount = elements.remoteVideos.querySelectorAll('video').length;
+  const hasIncomingCall = [...callStates.values()].some((state) => state === 'ringing');
+  const layoutClass =
+    remoteCount === 0
+      ? hasIncomingCall
+        ? 'video-area--incoming'
+        : 'video-area--idle'
+      : remoteCount === 1
+        ? 'video-area--one-to-one'
+        : remoteCount === 2
+          ? 'video-area--group-3'
+          : 'video-area--group-many';
+
+  elements.videoArea.classList.remove(
+    'video-area--idle',
+    'video-area--incoming',
+    'video-area--one-to-one',
+    'video-area--group-3',
+    'video-area--group-many'
+  );
+  elements.videoArea.classList.add(layoutClass);
+  elements.incomingCall.hidden = !hasIncomingCall;
+
+  const incomingTarget = [...callStates.entries()].find(([, state]) => state === 'ringing')?.[0];
+  elements.incomingCallFrom.textContent = incomingTarget ?? '';
+  localVideoTile.classList.toggle(
+    'video-tile--local-visible',
+    Boolean(localStream) ||
+      callTargets.size > 0 ||
+      [...callStates.values()].some((state) => state === 'ringing' || state === 'in-call')
+  );
+}
+
+function setCallVisualState(target, state) {
+  callStates.set(target, state);
+  updateVideoLayout();
+}
 
 function normalizeUserId(value) {
   if (typeof value !== 'string') return null;
@@ -291,33 +334,15 @@ function updateRemoteVideoTile(video, target, stream) {
 }
 
 function createRemoteVideo(target) {
-  let video;
-
-  if (!elements.remoteVideo.dataset.peerId) {
-    video = elements.remoteVideo;
-  } else {
-    const tile = document.createElement('article');
-    tile.className = 'video-tile';
-    tile.setAttribute('aria-label', `Video del par ${target}`);
-
-    video = document.createElement('video');
-    video.autoplay = true;
-    video.playsInline = true;
-
-    const placeholder = remoteVideoTile.querySelector('.video-placeholder').cloneNode(true);
-    placeholder.querySelector('.video-placeholder__title').textContent = target;
-    placeholder.querySelector('.video-placeholder__hint').textContent = 'Esperando video';
-
-    const label = document.createElement('span');
-    label.className = 'video-tile__label';
-    label.textContent = target;
-
-    tile.append(video, placeholder, label);
-    remoteVideoTile.parentElement.append(tile);
-  }
-
+  const tile = elements.remoteVideoTemplate.content.firstElementChild.cloneNode(true);
+  const video = tile.querySelector('video');
+  tile.setAttribute('aria-label', `Video del par ${target}`);
+  tile.querySelector('.video-placeholder__title').textContent = target;
+  tile.querySelector('.video-tile__label').textContent = target;
+  elements.remoteVideos.append(tile);
   video.dataset.peerId = target;
   remoteVideoElements.set(target, video);
+  updateVideoLayout();
   return video;
 }
 
@@ -332,24 +357,15 @@ function showRemoteVideo(target, stream) {
       console.warn(`No se pudo reproducir el video remoto de ${target}:`, error);
     });
   }
+  setCallVisualState(target, 'in-call');
 }
 
 function resetRemoteVideo(video) {
   const tile = video.closest('.video-tile');
   video.srcObject = null;
   delete video.dataset.peerId;
-
-  if (video === elements.remoteVideo) {
-    tile.classList.remove('video-tile--remote-active');
-    tile.removeAttribute('data-peer-id');
-    tile.setAttribute('aria-label', 'Video del par remoto');
-    tile.querySelector('.video-placeholder__title').textContent = 'Par remoto';
-    tile.querySelector('.video-placeholder__hint').textContent = 'Esperando conexión';
-    tile.querySelector('.video-tile__label').textContent = 'Remoto';
-    return;
-  }
-
   tile.remove();
+  updateVideoLayout();
 }
 
 function removeRemoteVideo(target) {
@@ -357,20 +373,8 @@ function removeRemoteVideo(target) {
   if (!video) return;
 
   remoteVideoElements.delete(target);
-  const wasPrimary = video === elements.remoteVideo;
   resetRemoteVideo(video);
-
-  if (!wasPrimary) return;
-
-  const nextEntry = remoteVideoElements.entries().next().value;
-  if (!nextEntry) return;
-
-  const [nextTarget, nextVideo] = nextEntry;
-  const nextStream = nextVideo.srcObject;
-  remoteVideoElements.delete(nextTarget);
-  resetRemoteVideo(nextVideo);
-  remoteVideoElements.set(nextTarget, elements.remoteVideo);
-  showRemoteVideo(nextTarget, nextStream);
+  if (!callTargets.has(target)) setCallVisualState(target, 'idle');
 }
 
 function handleRemoteTrack(target, stream) {
@@ -378,6 +382,7 @@ function handleRemoteTrack(target, stream) {
     (track) => track.readyState === 'live' && !track.muted
   );
   if (!hasLiveVideo) {
+    setCallVisualState(target, 'in-call');
     removeRemoteVideo(target);
     return;
   }
@@ -390,6 +395,7 @@ function updateLocalPreview() {
   Media.attachLocalVideo(elements.localVideo, localStream);
   localVideoTile.classList.add('video-tile--local-active');
   setControlLabel(elements.testCamera, 'Detener cámara');
+  updateVideoLayout();
 }
 
 async function ensureLocalStream() {
@@ -410,6 +416,7 @@ function stopLocalStream() {
   localStream = null;
   elements.localVideo.srcObject = null;
   localVideoTile.classList.remove('video-tile--local-active');
+  updateVideoLayout();
   setControlLabel(elements.testCamera, 'Probar cámara');
   setControlLabel(elements.muteButton, 'Mutear');
   setControlLabel(elements.cameraButton, 'Apagar cámara');
@@ -479,7 +486,10 @@ function onPresence(message) {
   if (selectionChanged) persistSelectedTargets();
 
   reconcilePeerConnections();
-  for (const target of disconnectedCallTargets) callTargets.delete(target);
+  for (const target of disconnectedCallTargets) {
+    callTargets.delete(target);
+    setCallVisualState(target, 'idle');
+  }
   for (const target of disconnectedVideoTargets) removeRemoteVideo(target);
   if (disconnectedCallTargets.length > 0 && callTargets.size === 0) {
     stopLocalStream();
@@ -526,7 +536,18 @@ function handleIncomingMessage(raw) {
       onChatMulticastAck(message);
       break;
     case 'offer':
+      setCallVisualState(message.sender, 'ringing');
+      onSignal(message).catch((error) => {
+        logP2P(`Señal ${message.type} fallida: ${error.message}`);
+        setCallVisualState(message.sender, 'idle');
+      });
+      break;
     case 'answer':
+      setCallVisualState(message.sender, 'in-call');
+      onSignal(message).catch((error) => {
+        logP2P(`Señal ${message.type} fallida: ${error.message}`);
+      });
+      break;
     case 'candidate':
       onSignal(message).catch((error) => {
         logP2P(`Señal ${message.type} fallida: ${error.message}`);
@@ -592,9 +613,12 @@ function connect() {
     closeAllPeerConnections();
     callTargets.clear();
     for (const target of [...remoteVideoElements.keys()]) removeRemoteVideo(target);
+    callStates.clear();
+    updateVideoLayout();
     if (hadActiveCall) {
       stopLocalStream();
       setCallControls(false);
+      updateVideoLayout();
     }
 
     directory = [];
@@ -648,6 +672,11 @@ if (!mediaSupported) {
 }
 
 setCallControls(false);
+updateVideoLayout();
+new MutationObserver(updateVideoLayout).observe(elements.remoteVideos, {
+  childList: true,
+  subtree: true,
+});
 
 elements.testCamera.addEventListener('click', async () => {
   if (localStream) {
@@ -682,6 +711,7 @@ elements.callButton.addEventListener('click', async () => {
         registerRemoteTrackHandler(target);
         addLocalTracks(target, localStream);
         callTargets.add(target);
+        setCallVisualState(target, 'in-call');
       } catch (error) {
         addSystemMessage(`No se pudo iniciar la llamada con ${target}: ${error.message}`);
       }
@@ -703,6 +733,7 @@ elements.hangupButton.addEventListener('click', () => {
   }
 
   callTargets.clear();
+  for (const target of [...callStates.keys()]) setCallVisualState(target, 'idle');
   for (const target of [...remoteVideoElements.keys()]) removeRemoteVideo(target);
   stopLocalStream();
   setCallControls(false);
