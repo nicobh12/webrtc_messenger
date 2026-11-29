@@ -169,7 +169,7 @@
 
 ### Entrada 8: 28 de noviembre de 2026
 
-* **Tiempo estimado:** 4.0 horas
+* **Tiempo estimado:** 9.0 horas
 
 * **Actividades realizadas:**
   * **Implementación de Video Local:**
@@ -179,8 +179,21 @@
   * **Pruebas de transmisión de video:**
     * Verificación del correcto funcionamiento de la captura de video local, asegurando que el flujo de video se muestre en la interfaz de usuario.
 
+  * **Implementación de la comunicación de video entre nodos:**
+    * Desarrollo de la lógica para permitir la transmisión de video entre clientes conectados a diferentes nodos, utilizando WebRTC y el canal de señalización previamente implementado.
+    * Configuración de los flujos de video para que se muestren correctamente en la interfaz del chat, permitiendo a los usuarios ver el video del otro participante.
+
+  * **Pruebas de comunicación de video:**
+    * Realización de pruebas para verificar la transmisión de video entre nodos, asegurando que los flujos de video se establezcan correctamente y se muestren en la interfaz del chat.
+
+  * **Implementación de certificados SSL:**
+    * Configuración de certificados SSL para habilitar la comunicación segura mediante HTTPS, cumpliendo con los requisitos de seguridad del navegador para la transmisión de video.
+  
   * ***Problemas y soluciones:**
-    * Al conectarse por red LAN, se identificó que la transmisión de video no funcionaba correctamente debido a restricciones de seguridad del navegador. Se posponen las pruebas de video en red LAN hasta implementar un servidor TURN que permita la transmisión de video a través de NAT y firewalls.
+    * No existía un mecanismo que asegurara la unicidad de los clientes en la comunicación de video, lo que generaba conflictos al intentar establecer la conexión entre nodos. Se implementó un sistema de identificación único para cada cliente, garantizando que los flujos de video se enruten correctamente hacia el destinatario correspondiente.
+    * No se podía verificar la transmisión de audio debido a que ambas pestañas del navegador estaban en el mismo equipo, lo que impedía escuchar el audio del otro participante. Se implementó entonces el certificado SSL para permitir la comunicación segura y habilitar la transmisión de audio entre nodos.
+  * **Problemas con el navegador Chrome:**
+    * El segundo equipo de pruebas, incluso con el certificado SSL, no permitía acceder a la cámara y al micrófono desde el navegador. Se identificó que el navegador Chrome bloqueaba el acceso incluso tras aceptar los permisos. Se solucionó utilizando el navegador Firefox, que permitió acceder a la cámara y al micrófono correctamente, habilitando la transmisión de audio y video entre nodos.
 
   * **Uso de herramientas de IA:**
     * **GitHub Copilot:** Asistencia en la implementación de la captura de video local y en la configuración de permisos para acceder a la cámara y al micrófono.
