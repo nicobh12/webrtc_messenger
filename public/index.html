@@ -213,6 +213,38 @@
             </p>
           </div>
 
+          <section class="file-area" id="file-area" aria-labelledby="file-area-title">
+            <h3 id="file-area-title">Transferencia de archivos</h3>
+            <div class="file-area__controls">
+              <label class="sr-only" for="file-input">Seleccionar archivos</label>
+              <input id="file-input" type="file" multiple />
+              <button class="chat-form__send" id="file-send" type="button" disabled>
+                Enviar archivo
+              </button>
+            </div>
+            <p class="file-area__note">
+              P2P por RTCDataChannel; selecciona un solo destinatario. El historial es temporal y
+              los archivos no se guardan al recargar.
+            </p>
+            <div id="file-transfers" aria-live="polite"></div>
+            <template id="file-transfer-template">
+              <article class="file-transfer" data-state="sending">
+                <div class="file-transfer__heading">
+                  <strong class="file-transfer__name"></strong>
+                  <span class="file-transfer__size"></span>
+                </div>
+                <progress value="0" max="100"></progress>
+                <div class="file-transfer__details">
+                  <span class="file-transfer__percent">0%</span>
+                  <span class="file-transfer__speed">0 B/s</span>
+                  <span class="file-transfer__status">Preparando</span>
+                </div>
+                <p class="file-transfer__hash"></p>
+                <a class="file-transfer__download" hidden>Descargar archivo</a>
+              </article>
+            </template>
+          </section>
+
           <form class="chat-form" id="chat-form" autocomplete="off">
             <div class="chat-form__target">
               <span class="chat-form__target-label">Para</span>

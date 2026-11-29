@@ -1,5 +1,7 @@
 'use strict';
 
+import * as FileTransfer from './fileTransfer.js';
+
 export const DATA_CHANNEL_LABEL = 'chat';
 export const P2P_OPEN_TIMEOUT_MS = 10000;
 
@@ -20,6 +22,10 @@ let isRegistered;
 let getDirectory;
 let sendSignal;
 let onChat;
+let onFileMeta = () => {};
+let onFileChunk = () => {};
+let onFileEnd = () => {};
+let onFileError = () => {};
 
 export function configureWebRTC(options) {
   elements = options.elements;
@@ -30,6 +36,10 @@ export function configureWebRTC(options) {
   getDirectory = options.getDirectory;
   sendSignal = options.sendSignal;
   onChat = options.onChat;
+  onFileMeta = options.onFileMeta ?? (() => {});
+  onFileChunk = options.onFileChunk ?? (() => {});
+  onFileEnd = options.onFileEnd ?? (() => {});
+  onFileError = options.onFileError ?? (() => {});
 }
 
 export function logP2P(...args) {
@@ -170,7 +180,48 @@ export function bindDataChannel(target, channel, { incoming = false } = {}) {
   };
 
   channel.onmessage = (event) => {
-    handleDataChannelMessage(target, event.data);
+    const data = event.data;
+    if (data instanceof ArrayBuffer) {
+      FileTransfer.handleFileMessage({
+        target,
+        data,
+        onMeta: onFileMeta,
+        onChunk: onFileChunk,
+        onEnd: onFileEnd,
+        onError: onFileError,
+      }).catch((error) => {
+        logP2P(`Error al recibir archivo de ${target}: ${error.message}`);
+        onFileError(error, { target });
+      });
+      return;
+    }
+
+    if (typeof data === 'string' && data.startsWith('{')) {
+      let message;
+      try {
+        message = JSON.parse(data);
+      } catch {
+        handleDataChannelMessage(target, data);
+        return;
+      }
+
+      if (typeof message?.type === 'string' && message.type.startsWith('file-')) {
+        FileTransfer.handleFileMessage({
+          target,
+          data,
+          onMeta: onFileMeta,
+          onChunk: onFileChunk,
+          onEnd: onFileEnd,
+          onError: onFileError,
+        }).catch((error) => {
+          logP2P(`Error al procesar archivo de ${target}: ${error.message}`);
+          onFileError(error, { target });
+        });
+        return;
+      }
+    }
+
+    handleDataChannelMessage(target, data);
   };
 
   if (channel.readyState === 'open') {

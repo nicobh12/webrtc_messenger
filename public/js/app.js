@@ -1,6 +1,7 @@
 'use strict';
 
 import * as Media from './media.js';
+import * as FileTransfer from './fileTransfer.js';
 import { ICE_SERVERS, configureSignaling, onSignal, onSignalError, sendSignal } from './signaling.js';
 import {
   P2P_STATE_LABELS,
@@ -17,6 +18,7 @@ import {
   reconcilePeerConnections,
   removeLocalTracks,
   renderActiveP2PState,
+  waitForDataChannel,
 } from './webrtc.js';
 import {
   addSystemMessage,
@@ -81,6 +83,10 @@ const elements = {
   hangupButton: document.getElementById('hangup'),
   muteButton: document.getElementById('btn-mute'),
   cameraButton: document.getElementById('btn-camera'),
+  fileInput: document.getElementById('file-input'),
+  fileSendButton: document.getElementById('file-send'),
+  fileTransfers: document.getElementById('file-transfers'),
+  fileTransferTemplate: document.getElementById('file-transfer-template'),
 };
 const localVideoTile = elements.localVideo.closest('.video-tile');
 const remoteVideoElements = new Map();
@@ -186,6 +192,8 @@ let incomingInviteFrom = null;
 let isAcceptingCall = false;
 let isStartingCall = false;
 let callStartAttempt = 0;
+let isSendingFiles = false;
+const fileTransferEntries = new Map();
 
 function loadSelectedTargets() {
   const serialized = readStorage(TARGETS_STORAGE_KEY);
@@ -219,6 +227,7 @@ function setConnectionState(state) {
   elements.targetInput.disabled = !isOnline;
   elements.sendButton.disabled = !isOnline;
   updateCallUI();
+  updateFileControls();
 }
 
 function renderDirectory() {
@@ -280,6 +289,7 @@ function renderDirectory() {
   }
 
   for (const target of selectedTargets) preparePeerForTarget(target);
+  updateFileControls();
 }
 
 function selectTarget(userId, event) {
@@ -314,6 +324,201 @@ function setControlLabel(button, label) {
     child.textContent = label;
     return;
   }
+}
+
+function formatFileSize(size) {
+  if (size < 1024) return `${size} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let value = size / 1024;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+  return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[unitIndex]}`;
+}
+
+function formatTransferSpeed(bytesPerSecond) {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return '0 B/s';
+  return `${formatFileSize(bytesPerSecond)}/s`;
+}
+
+function createFileTransferEntry({ target, name, size, direction }) {
+  const card = elements.fileTransferTemplate.content.firstElementChild.cloneNode(true);
+  const entry = {
+    target,
+    name,
+    size,
+    direction,
+    card,
+    progress: card.querySelector('progress'),
+    percent: card.querySelector('.file-transfer__percent'),
+    speed: card.querySelector('.file-transfer__speed'),
+    status: card.querySelector('.file-transfer__status'),
+    hash: card.querySelector('.file-transfer__hash'),
+    download: card.querySelector('.file-transfer__download'),
+    lastProgressAt: performance.now(),
+    lastLoaded: 0,
+  };
+
+  card.querySelector('.file-transfer__name').textContent = name;
+  card.querySelector('.file-transfer__size').textContent = formatFileSize(size);
+  card.dataset.state = 'sending';
+  elements.fileTransfers.prepend(card);
+  return entry;
+}
+
+function setFileTransferProgress(entry, loaded, total) {
+  const percent = total === 0 ? 100 : Math.min(100, Math.round((loaded / total) * 100));
+  const now = performance.now();
+  const elapsedSeconds = Math.max((now - entry.lastProgressAt) / 1000, 0.001);
+  const speed = (loaded - entry.lastLoaded) / elapsedSeconds;
+
+  entry.progress.value = percent;
+  entry.percent.textContent = `${percent}%`;
+  entry.speed.textContent = formatTransferSpeed(speed);
+  entry.lastProgressAt = now;
+  entry.lastLoaded = loaded;
+}
+
+function updateFileControls() {
+  if (!elements.fileSendButton) return;
+  elements.fileInput.disabled = isSendingFiles;
+  elements.fileSendButton.disabled =
+    !registered || isSendingFiles || elements.fileInput.files.length === 0;
+}
+
+async function sendSelectedFiles() {
+  const targets = [...selectedTargets].filter((target) => target !== senderId);
+  if (targets.length !== 1) {
+    addSystemMessage(
+      targets.length > 1
+        ? 'Selecciona un solo destinatario para archivos.'
+        : 'Selecciona un destinatario para enviar archivos.'
+    );
+    return;
+  }
+
+  const files = [...elements.fileInput.files];
+  if (files.length === 0) {
+    addSystemMessage('Selecciona al menos un archivo.');
+    return;
+  }
+
+  const target = targets[0];
+  const entries = files.map((file) => {
+    const entry = createFileTransferEntry({
+      target,
+      name: file.name,
+      size: file.size,
+      direction: 'sent',
+    });
+    entry.status.textContent = 'Esperando canal P2P';
+    return { file, entry };
+  });
+
+  isSendingFiles = true;
+  updateFileControls();
+  try {
+    const channel = await waitForDataChannel(target, 10000);
+    if (!channel || channel.readyState !== 'open') {
+      throw new Error(`No se pudo abrir el canal P2P con ${target}.`);
+    }
+
+    for (const { file, entry } of entries) {
+      entry.status.textContent = 'Calculando SHA-256';
+      const result = await FileTransfer.sendFile({
+        file,
+        target,
+        channel,
+        onMeta: ({ transferId, hash }) => {
+          fileTransferEntries.set(`${target}:${transferId}`, entry);
+          entry.hash.textContent = `SHA-256: ${hash}`;
+          entry.status.textContent = 'Enviando';
+        },
+        onProgress: ({ loaded, total }) => {
+          setFileTransferProgress(entry, loaded, total);
+          entry.status.textContent = 'Enviando';
+        },
+        onComplete: ({ hash }) => {
+          entry.hash.textContent = `SHA-256: ${hash}`;
+          entry.status.textContent = 'Enviado; verificación remota pendiente';
+        },
+        onError: (error) => {
+          entry.card.dataset.state = 'error';
+          entry.status.textContent = error.message;
+          addSystemMessage(`Error al enviar "${file.name}" a ${target}: ${error.message}`);
+        },
+      });
+
+      if (result && file.size === 0) setFileTransferProgress(entry, 0, 0);
+    }
+  } catch (error) {
+    for (const { entry } of entries) {
+      if (entry.card.dataset.state !== 'error') {
+        entry.card.dataset.state = 'error';
+        entry.status.textContent = error.message;
+      }
+    }
+    addSystemMessage(`No se pudieron enviar los archivos a ${target}: ${error.message}`);
+  } finally {
+    isSendingFiles = false;
+    elements.fileInput.value = '';
+    updateFileControls();
+  }
+}
+
+function onFileMeta({ target, transferId, name, size, mime, hash }) {
+  const key = `${target}:${transferId}`;
+  let entry = fileTransferEntries.get(key);
+  if (!entry) {
+    entry = createFileTransferEntry({ target, name, size, direction: 'received' });
+    fileTransferEntries.set(key, entry);
+  }
+  entry.mime = mime;
+  entry.hash.textContent = `SHA-256: ${hash ?? ''}`;
+  entry.status.textContent = 'Recibiendo';
+}
+
+function onFileChunk({ target, transferId, received, total }) {
+  const entry = fileTransferEntries.get(`${target}:${transferId}`);
+  if (!entry) return;
+  setFileTransferProgress(entry, received, total);
+  entry.status.textContent = 'Recibiendo';
+}
+
+function onFileEnd({ target, transferId, blob, hash, verified, name, size }) {
+  const key = `${target}:${transferId}`;
+  let entry = fileTransferEntries.get(key);
+  if (!entry) {
+    entry = createFileTransferEntry({ target, name, size, direction: 'received' });
+    fileTransferEntries.set(key, entry);
+  }
+
+  entry.hash.textContent = `SHA-256 ${verified ? 'verificado' : 'no coincide'}: ${hash}`;
+  if (!verified) {
+    entry.card.dataset.state = 'error';
+    entry.status.textContent = 'Error de integridad; no se habilitó la descarga';
+    addSystemMessage(`El archivo "${name}" de ${target} no superó la verificación SHA-256.`);
+    return;
+  }
+
+  setFileTransferProgress(entry, size, size);
+  entry.card.dataset.state = 'verified';
+  entry.status.textContent = 'Verificado';
+  entry.download.href = URL.createObjectURL(blob);
+  entry.download.download = name;
+  entry.download.hidden = false;
+  addSystemMessage(`Archivo "${name}" recibido de ${target} y verificado.`);
+}
+
+function onFileError(error, { target, transferId } = {}) {
+  const entry = transferId ? fileTransferEntries.get(`${target}:${transferId}`) : null;
+  if (entry) {
+    entry.card.dataset.state = 'error';
+    entry.status.textContent = error.message;
+  }
+  addSystemMessage(`Error en transferencia de archivo${target ? ` con ${target}` : ''}: ${error.message}`);
 }
 
 function updateRemoteVideoTile(video, target, stream) {
@@ -956,6 +1161,10 @@ configureWebRTC({
   getDirectory: () => directory,
   sendSignal,
   onChat,
+  onFileMeta,
+  onFileChunk,
+  onFileEnd,
+  onFileError,
 });
 configureChat({
   elements,
@@ -1019,6 +1228,8 @@ elements.startCallButton.addEventListener('click', async () => {
 elements.hangupButton.addEventListener('click', hangupCall);
 elements.acceptCallButton.addEventListener('click', acceptCall);
 elements.rejectCallButton.addEventListener('click', rejectCall);
+elements.fileInput.addEventListener('change', updateFileControls);
+elements.fileSendButton.addEventListener('click', sendSelectedFiles);
 
 elements.muteButton.addEventListener('click', () => {
   const enabled = Media.toggleTrack(Media.getAudioTrack(localStream));
