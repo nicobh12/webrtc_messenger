@@ -2,6 +2,8 @@
 
 export const FILE_CHUNK_SIZE = 16384;
 export const FILE_BUFFER_THRESHOLD = 65536;
+// Límite para transferencias de archivo: 50 MiB.
+export const MAX_FILE_SIZE = 50 * 1024 * 1024;
 
 const receptions = new Map();
 const pendingChunks = new Map();
@@ -60,6 +62,9 @@ export async function sendFile({
   try {
     if (!file || typeof file.slice !== 'function') {
       throw new TypeError('El archivo seleccionado no es válido.');
+    }
+    if (file.size > MAX_FILE_SIZE) {
+      throw new Error('El archivo supera el límite de 50 MB');
     }
     if (!channel || channel.readyState !== 'open') {
       throw new Error('El canal P2P no está abierto.');
@@ -178,6 +183,13 @@ export async function handleFileMessage({
         !/^[a-f0-9]{64}$/i.test(message.hash)
       ) {
         reportFileError(onError, new Error('Metadatos de archivo incompletos o inválidos.'), {
+          target,
+          transferId,
+        });
+        return;
+      }
+      if (message.size > MAX_FILE_SIZE) {
+        reportFileError(onError, new Error('El archivo supera el límite de 50 MB'), {
           target,
           transferId,
         });

@@ -566,8 +566,14 @@ Para eliminar también la imagen local:
 docker compose down --rmi local
 ```
 
+## Transferencia P2P de archivos
+
+Los archivos se envían directamente por el `RTCDataChannel` existente, sin pasar por el servidor. Cada transferencia usa chunks de 16 KiB, control de flujo por `bufferedAmount` y SHA-256 para comprobar la integridad. Se permiten archivos de hasta 50 MB por archivo. El multicast usa un `transferId` independiente por archivo y destinatario; un fallo con un peer no detiene los demás.
+
+El historial del chat persiste únicamente los metadatos de la transferencia (nombre, tamaño, dirección, resultado y destinatarios). El `Blob` y el enlace temporal de descarga no se guardan en `localStorage`, así que tras recargar permanece el registro, pero el archivo debe descargarse antes de cerrar o recargar la página.
+
 ## Alcance de esta fase
 
-**Incluido:** chat 1 a 1 por `RTCDataChannel` con Perfect Negotiation, señalización WebRTC por WebSocket (`offer`/`answer`/`candidate`), reenvío de señalización entre nodos (`peer-signal`), fallback de chat por WebSocket, dos nodos independientes, registro distribuido, presencia sincronizada, enrutamiento dirigido por `target`, confirmaciones y errores de entrega, deduplicación, heartbeat y reconexión automática.
+**Incluido:** chat por `RTCDataChannel` con Perfect Negotiation, multicast de texto, transferencia P2P de archivos con multicast, señalización WebRTC por WebSocket (`offer`/`answer`/`candidate`), reenvío de señalización entre nodos (`peer-signal`), fallback de chat por WebSocket, dos nodos independientes, registro distribuido, presencia sincronizada, enrutamiento dirigido por `target`, confirmaciones y errores de entrega, deduplicación, heartbeat y reconexión automática.
 
-**No incluido todavía:** audio, video, captura de cámara/micrófono, `getUserMedia`, `getDisplayMedia`, transferencia de archivos, chat grupal/multicast, autenticación con contraseñas y servidor TURN.
+**No incluido todavía:** autenticación con contraseñas y servidor TURN.

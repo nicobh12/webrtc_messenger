@@ -237,6 +237,120 @@ export function appendChatMessage({
   return { element: message, statusEl };
 }
 
+function formatFileSize(size) {
+  if (size < 1024) return `${size} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let value = size / 1024;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+  return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[unitIndex]}`;
+}
+
+function formatFileMessageText(record) {
+  const file = `${record.fileName} (${formatFileSize(record.fileSize)})`;
+  if (record.direction === 'incoming') {
+    return `Recibiste ${file}${record.sender ? ` de ${record.sender}` : ''}`;
+  }
+
+  if (!record.verified && record.completedTargets.length === 0) {
+    return `No se pudo enviar ${file} a ${record.targets.join(', ')}`;
+  }
+
+  if (record.targets.length > 1) {
+    const text = `Enviaste ${file} a ${record.targets.join(', ')}`;
+    if (record.failedTargets.length > 0) {
+      return (
+        `${text} · enviado a ${record.completedTargets.length}/${record.targets.length}` +
+        ` · fallo con ${record.failedTargets.join(', ')}`
+      );
+    }
+    return text;
+  }
+
+  return `Enviaste ${file}`;
+}
+
+function appendFileMessageElement(record) {
+  removeEmptyState();
+
+  const message = document.createElement('article');
+  message.className = 'message message--system message--file';
+  if (record.transferId) message.dataset.transferId = record.transferId;
+
+  const meta = document.createElement('div');
+  meta.className = 'message__meta';
+  const time = document.createElement('time');
+  const timestamp = Number.isFinite(record.timestamp) ? new Date(record.timestamp) : new Date();
+  time.dateTime = timestamp.toISOString();
+  time.textContent = timeFormatter.format(timestamp);
+  meta.append(time);
+
+  const bubble = document.createElement('p');
+  bubble.className = 'message__text message__text--file';
+
+  const icon = document.createElement('span');
+  icon.className = 'message__file-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.textContent = '📄';
+
+  const text = document.createElement('span');
+  text.className = 'message__file-label';
+  text.textContent = formatFileMessageText(record);
+
+  const verification = document.createElement('span');
+  verification.className = `message__file-verification ${
+    record.verified ? 'message__file-verification--ok' : 'message__file-verification--error'
+  }`;
+  verification.setAttribute('aria-label', record.verified ? 'Verificado' : 'Error');
+  verification.textContent = record.verified ? '✓' : '⚠';
+
+  bubble.append(icon, text, verification);
+  message.append(meta, bubble);
+  elements.messages.append(message);
+  scrollToBottom();
+  return message;
+}
+
+export function appendFileMessage(target, details) {
+  if (typeof target !== 'string' || !target) {
+    throw new TypeError('El destinatario del mensaje de archivo no es válido.');
+  }
+  if (
+    !details ||
+    (details.direction !== 'incoming' && details.direction !== 'outgoing') ||
+    typeof details.fileName !== 'string' ||
+    !Number.isSafeInteger(details.fileSize) ||
+    details.fileSize < 0
+  ) {
+    throw new TypeError('Los metadatos del mensaje de archivo no son válidos.');
+  }
+
+  const record = {
+    direction: details.direction,
+    kind: 'file',
+    fileName: details.fileName,
+    fileSize: details.fileSize,
+    verified: details.verified === true,
+    transferId: typeof details.transferId === 'string' ? details.transferId : null,
+    timestamp: Number.isFinite(details.timestamp) ? details.timestamp : Date.now(),
+    sender: typeof details.sender === 'string' ? details.sender : undefined,
+    targets: Array.isArray(details.targets) ? [...details.targets] : [target],
+    completedTargets: Array.isArray(details.completedTargets)
+      ? [...details.completedTargets]
+      : details.verified
+        ? [target]
+        : [],
+    failedTargets: Array.isArray(details.failedTargets) ? [...details.failedTargets] : [],
+  };
+
+  storeMessage(target, record);
+  if (elements.targetInput.value.trim() === target) appendFileMessageElement(record);
+  return record;
+}
+
 export function updateMessageStatus(entry, text, tone) {
   if (!entry?.statusEl) return;
 
@@ -275,6 +389,26 @@ export function renderConversation() {
   }
 
   for (const record of history) {
+    if (record.kind === 'file') {
+      appendFileMessageElement({
+        direction: record.direction,
+        fileName: record.fileName,
+        fileSize: record.fileSize,
+        verified: record.verified === true,
+        transferId: record.transferId,
+        timestamp: record.timestamp,
+        sender: record.sender,
+        targets: Array.isArray(record.targets) ? record.targets : [target],
+        completedTargets: Array.isArray(record.completedTargets)
+          ? record.completedTargets
+          : record.verified
+            ? [target]
+            : [],
+        failedTargets: Array.isArray(record.failedTargets) ? record.failedTargets : [],
+      });
+      continue;
+    }
+
     const entry = appendChatMessage({
       sender: record.sender,
       text: record.text,
