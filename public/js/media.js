@@ -19,6 +19,13 @@ const CAPTURE_ERROR_MESSAGES = {
   OverconstrainedError: 'No se pudo cumplir la resolución pedida',
 };
 
+const DISPLAY_CAPTURE_ERROR_MESSAGES = {
+  NotAllowedError: 'Permiso para compartir pantalla denegado',
+  NotFoundError: 'No se encontró una pantalla para compartir',
+  NotReadableError: 'No se pudo leer la pantalla seleccionada',
+  AbortError: 'El usuario canceló',
+};
+
 export function isSupported() {
   return Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
 }
@@ -75,8 +82,39 @@ export function toggleTrack(track) {
   return track.enabled;
 }
 
-export function getDisplayMedia() {
-  throw new Error('TODO: Fase 5');
+export function isDisplaySupported() {
+  return Boolean(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+}
+
+/**
+ * El audio de pantalla queda desactivado; puede habilitarse con
+ * { video: true, audio: true } en navegadores que soporten capturarlo.
+ */
+export async function getDisplayMedia(constraints = { video: true, audio: false }) {
+  if (!isDisplaySupported()) {
+    throw new Error('Tu navegador no soporta compartir pantalla');
+  }
+
+  try {
+    return await navigator.mediaDevices.getDisplayMedia(constraints);
+  } catch (error) {
+    const errorName = error?.name;
+    const originalMessage = error?.message || String(error);
+    const message =
+      DISPLAY_CAPTURE_ERROR_MESSAGES[errorName] ||
+      `No se pudo compartir pantalla: ${originalMessage}`;
+    const captureError = new Error(message);
+    captureError.cause = error;
+    throw captureError;
+  }
+}
+
+export function getScreenTrack(stream) {
+  return stream?.getVideoTracks()[0] ?? null;
+}
+
+export function onScreenEnded(track, callback) {
+  track.addEventListener('ended', callback, { once: true });
 }
 
 export function addTrack() {

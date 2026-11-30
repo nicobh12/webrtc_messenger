@@ -17,6 +17,7 @@ import {
   preparePeerForTarget,
   reconcilePeerConnections,
   removeLocalTracks,
+  replaceVideoTrack,
   renderActiveP2PState,
   waitForDataChannel,
 } from './webrtc.js';
@@ -84,6 +85,7 @@ const elements = {
   hangupButton: document.getElementById('hangup'),
   muteButton: document.getElementById('btn-mute'),
   cameraButton: document.getElementById('btn-camera'),
+  toggleScreenButton: document.getElementById('toggle-screen'),
   fileInput: document.getElementById('file-input'),
   attachFileButton: document.getElementById('attach-file'),
   attachmentPreview: document.getElementById('attachment-preview'),
@@ -190,6 +192,13 @@ let directory = [];
 let localStream = null;
 let mediaRequest = null;
 let activePeer = null;
+let screenStream = null;
+let cameraTrackBackup = null;
+let isSharingScreen = false;
+let isStartingScreenShare = false;
+let isStoppingScreenShare = false;
+let screenShareStopPromise = null;
+let isHangingUp = false;
 let incomingInviteFrom = null;
 let isAcceptingCall = false;
 let isStartingCall = false;
@@ -737,6 +746,151 @@ function stopLocalStream() {
   updateCallUI();
 }
 
+// replaceTrack conserva un único flujo de video y evita otra oferta SDP.
+// addTrack permitiría cámara y pantalla simultáneas, pero requiere renegociar
+// y aumenta el ancho de banda; aquí son mutuamente exclusivas. El audio de
+// pantalla puede añadirse con getDisplayMedia({ video: true, audio: true }).
+async function startScreenShare() {
+  if (!activePeer || callStates.get(activePeer) !== 'in-call') {
+    addSystemMessage('Inicia una llamada antes de compartir pantalla');
+    return;
+  }
+  if (isStartingScreenShare || isSharingScreen || isStoppingScreenShare) return;
+  if (!Media.isDisplaySupported()) {
+    addSystemMessage('Tu navegador no soporta compartir pantalla');
+    return;
+  }
+
+  const target = activePeer;
+  let capturedStream = null;
+  let cameraTrack = null;
+  let replacedVideo = false;
+  isStartingScreenShare = true;
+  updateCallUI();
+
+  try {
+    capturedStream = await Media.getDisplayMedia();
+    if (activePeer !== target || callStates.get(target) !== 'in-call') {
+      Media.stopStream(capturedStream);
+      return;
+    }
+
+    const screenTrack = Media.getScreenTrack(capturedStream);
+    if (!screenTrack) {
+      Media.stopStream(capturedStream);
+      addSystemMessage('No se obtuvo pista de pantalla');
+      return;
+    }
+
+    cameraTrack = Media.getVideoTrack(localStream);
+    if (!cameraTrack) {
+      Media.stopStream(capturedStream);
+      addSystemMessage('No se encontró pista de cámara para restaurar');
+      return;
+    }
+
+    const replaced = await replaceVideoTrack(target, screenTrack);
+    if (!replaced) {
+      Media.stopStream(capturedStream);
+      addSystemMessage('No se pudo reemplazar el video');
+      return;
+    }
+    replacedVideo = true;
+
+    if (activePeer !== target || callStates.get(target) !== 'in-call') {
+      await replaceVideoTrack(target, cameraTrack);
+      Media.stopStream(capturedStream);
+      return;
+    }
+
+    screenStream = capturedStream;
+    cameraTrackBackup = cameraTrack;
+    isSharingScreen = true;
+    Media.attachLocalVideo(elements.localVideo, screenStream);
+    Media.onScreenEnded(screenTrack, () => {
+      stopScreenShare().catch((error) => {
+        addSystemMessage(`No se pudo detener la pantalla compartida: ${error.message}`);
+      });
+    });
+    if (screenTrack.readyState === 'ended') await stopScreenShare();
+    updateVideoLayout();
+  } catch (error) {
+    if (
+      replacedVideo &&
+      cameraTrack &&
+      activePeer === target &&
+      callStates.get(target) === 'in-call'
+    ) {
+      try {
+        await replaceVideoTrack(target, cameraTrack);
+      } catch (restoreError) {
+        addSystemMessage(`No se pudo restaurar la cámara: ${restoreError.message}`);
+      }
+    }
+    if (capturedStream && capturedStream !== screenStream) {
+      Media.stopStream(capturedStream);
+    }
+    addSystemMessage(error.message);
+  } finally {
+    isStartingScreenShare = false;
+    updateCallUI();
+  }
+}
+
+async function stopScreenShare() {
+  if (screenShareStopPromise) return screenShareStopPromise;
+  if (!isSharingScreen) return;
+
+  const streamToStop = screenStream;
+  const trackToRestore = cameraTrackBackup;
+  const target = activePeer;
+  isSharingScreen = false;
+  isStoppingScreenShare = true;
+  screenStream = null;
+  cameraTrackBackup = null;
+  updateCallUI();
+
+  screenShareStopPromise = (async () => {
+    try {
+      if (target && trackToRestore) {
+        const restored = await replaceVideoTrack(target, trackToRestore);
+        if (
+          !restored &&
+          activePeer === target &&
+          callStates.get(target) === 'in-call' &&
+          directory.some((user) => user.userId === target)
+        ) {
+          addSystemMessage('No se pudo restaurar la cámara en la llamada');
+        }
+      }
+    } catch (error) {
+      if (
+        activePeer === target &&
+        callStates.get(target) === 'in-call' &&
+        directory.some((user) => user.userId === target)
+      ) {
+        addSystemMessage(`No se pudo restaurar la cámara: ${error.message}`);
+      }
+    } finally {
+      if (streamToStop) Media.stopStream(streamToStop);
+      if (localStream) {
+        Media.attachLocalVideo(elements.localVideo, localStream);
+      } else {
+        elements.localVideo.srcObject = null;
+      }
+      isStoppingScreenShare = false;
+      updateVideoLayout();
+      updateCallUI();
+    }
+  })();
+
+  try {
+    await screenShareStopPromise;
+  } finally {
+    screenShareStopPromise = null;
+  }
+}
+
 function updateCallUI() {
   const state = activePeer ? callStates.get(activePeer) : 'idle';
   const isCalling = state === 'calling';
@@ -759,7 +913,11 @@ function updateCallUI() {
     : 'Iniciar una videollamada con el destinatario seleccionado';
 
   elements.hangupButton.hidden = !isInCall;
-  elements.hangupButton.disabled = !isInCall;
+  elements.hangupButton.disabled = !isInCall || isHangingUp;
+  elements.toggleScreenButton.hidden = !isInCall;
+  elements.toggleScreenButton.disabled =
+    !isInCall || isStartingScreenShare || isStoppingScreenShare;
+  elements.toggleScreenButton.classList.toggle('is-sharing', isSharingScreen);
   elements.acceptCallButton.disabled = isAcceptingCall;
   elements.rejectCallButton.disabled = false;
   elements.muteButton.disabled = !isInCall || !localStream;
@@ -770,8 +928,15 @@ function updateCallUI() {
   setControlLabel(elements.muteButton, audioEnabled ? 'Mutear' : 'Activar micrófono');
   setControlLabel(elements.cameraButton, cameraEnabled ? 'Apagar cámara' : 'Encender cámara');
   setControlLabel(elements.testCamera, localStream ? 'Detener cámara' : 'Probar cámara');
+  setControlLabel(
+    elements.toggleScreenButton,
+    isSharingScreen ? 'Dejar de compartir' : 'Compartir pantalla'
+  );
   elements.muteButton.title = audioEnabled ? 'Mutear micrófono' : 'Activar micrófono';
   elements.cameraButton.title = cameraEnabled ? 'Apagar cámara' : 'Encender cámara';
+  elements.toggleScreenButton.title = isSharingScreen
+    ? 'Dejar de compartir pantalla'
+    : 'Compartir pantalla durante la llamada';
 }
 
 function registerRemoteTrackHandler(target) {
@@ -1007,32 +1172,48 @@ function onCallBusy(message) {
   addSystemMessage(`${from} está ocupado`);
 }
 
-function hangupCall() {
+async function hangupCall() {
   const target = activePeer;
-  if (!target || callStates.get(target) !== 'in-call') return;
+  if (!target || callStates.get(target) !== 'in-call' || isHangingUp) return;
 
-  sendCallControl('call-hangup', target);
-  try {
-    removeLocalTracks(target);
-  } catch (error) {
-    logP2P(`No se pudieron quitar los tracks locales de ${target}: ${error.message}`);
-  }
-
-  activePeer = null;
-  callStates.set(target, 'idle');
-  clearRemoteVideos();
-  stopLocalStream();
-  updateVideoLayout();
+  isHangingUp = true;
   updateCallUI();
+  try {
+    if (isSharingScreen || screenShareStopPromise) await stopScreenShare();
+    if (activePeer !== target || callStates.get(target) !== 'in-call') return;
+
+    sendCallControl('call-hangup', target);
+    try {
+      removeLocalTracks(target);
+    } catch (error) {
+      logP2P(`No se pudieron quitar los tracks locales de ${target}: ${error.message}`);
+    }
+
+    activePeer = null;
+    callStates.set(target, 'idle');
+    clearRemoteVideos();
+    stopLocalStream();
+    updateVideoLayout();
+  } finally {
+    isHangingUp = false;
+    updateCallUI();
+  }
 }
 
-function onCallHangup(message, { disconnected = false } = {}) {
+async function onCallHangup(message, { disconnected = false } = {}) {
   const from = normalizeUserId(message.sender);
   if (!from) return;
 
   const wasActivePeer = activePeer === from;
   const wasIncomingInvite = incomingInviteFrom === from;
   if (!wasActivePeer && !wasIncomingInvite) return;
+
+  if (wasActivePeer && (isSharingScreen || screenShareStopPromise)) {
+    callStates.set(from, 'idle');
+    updateCallUI();
+    await stopScreenShare();
+    if (activePeer !== from && incomingInviteFrom !== from) return;
+  }
 
   try {
     removeLocalTracks(from);
@@ -1097,7 +1278,9 @@ function onPresence(message) {
 
   reconcilePeerConnections();
   if (disconnectedActivePeer) {
-    onCallHangup({ sender: disconnectedActivePeer }, { disconnected: true });
+    onCallHangup({ sender: disconnectedActivePeer }, { disconnected: true }).catch((error) => {
+      addSystemMessage(`No se pudo limpiar la llamada: ${error.message}`);
+    });
   } else if (disconnectedIncomingPeer) {
     incomingInviteFrom = null;
     callStates.set(disconnectedIncomingPeer, 'idle');
@@ -1163,7 +1346,9 @@ function handleIncomingMessage(raw) {
       onCallReject(message);
       break;
     case 'call-hangup':
-      onCallHangup(message);
+      onCallHangup(message).catch((error) => {
+        addSystemMessage(`No se pudo limpiar la llamada: ${error.message}`);
+      });
       break;
     case 'call-busy':
       onCallBusy(message);
@@ -1215,11 +1400,12 @@ function connect() {
     handleIncomingMessage(event.data);
   });
 
-  socket.addEventListener('close', () => {
+  socket.addEventListener('close', async () => {
     registered = false;
 
     if (isUnloading) return;
 
+    if (isSharingScreen || screenShareStopPromise) await stopScreenShare();
     setConnectionState('offline');
     if (registrationRejected) return;
 
@@ -1338,6 +1524,12 @@ elements.startCallButton.addEventListener('click', async () => {
 });
 
 elements.hangupButton.addEventListener('click', hangupCall);
+elements.toggleScreenButton.addEventListener('click', () => {
+  const action = isSharingScreen ? stopScreenShare() : startScreenShare();
+  action.catch((error) => {
+    addSystemMessage(`No se pudo cambiar la pantalla compartida: ${error.message}`);
+  });
+});
 elements.acceptCallButton.addEventListener('click', acceptCall);
 elements.rejectCallButton.addEventListener('click', rejectCall);
 elements.attachFileButton.addEventListener('click', () => elements.fileInput.click());
@@ -1441,6 +1633,11 @@ window.addEventListener('beforeunload', () => {
   isUnloading = true;
   window.clearTimeout(reconnectTimer);
   if (activePeer) sendCallControl('call-hangup', activePeer);
+  const streamToStop = screenStream;
+  screenStream = null;
+  cameraTrackBackup = null;
+  isSharingScreen = false;
+  if (streamToStop) Media.stopStream(streamToStop);
   if (activePeer) {
     try {
       removeLocalTracks(activePeer);

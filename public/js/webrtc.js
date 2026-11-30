@@ -345,6 +345,19 @@ export function addLocalTracks(target, stream) {
   return pc;
 }
 
+export function getVideoSender(target) {
+  const pc = peerConnections.get(target);
+  if (!pc) return null;
+  return pc.getSenders().find((sender) => sender.track?.kind === 'video') ?? null;
+}
+
+export async function replaceVideoTrack(target, newTrack) {
+  const sender = getVideoSender(target);
+  if (!sender) return false;
+  await sender.replaceTrack(newTrack);
+  return true;
+}
+
 export function removeLocalTracks(target) {
   const pc = peerConnections.get(target);
   if (!pc) return;
