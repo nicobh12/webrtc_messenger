@@ -1278,13 +1278,6 @@ async function promoteToOneToOneToGroup(targets) {
     });
   }
 
-  for (const target of [previousPeer, ...targets]) {
-    try {
-      addRoomPeer(roomId, target);
-    } catch (error) {
-      addSystemMessage(`No se pudo conectar con ${target} en la llamada grupal: ${error.message}`);
-    }
-  }
   elements.addParticipantPanel.hidden = true;
   updateVideoLayout();
   updateCallUI();
@@ -1351,14 +1344,6 @@ function onRoomJoined(message) {
   );
   participants.add(senderId);
   roomParticipants.set(roomId, participants);
-  for (const participant of participants) {
-    if (participant === senderId) continue;
-    try {
-      addRoomPeer(roomId, participant);
-    } catch (error) {
-      addSystemMessage(`No se pudo conectar con ${participant}: ${error.message}`);
-    }
-  }
   updateVideoLayout();
   updateCallUI();
 }
@@ -1380,17 +1365,6 @@ function onRoomInvite(message) {
     roomParticipants.set(roomId, participants);
     activePeer = null;
     callStates.set(from, 'idle');
-    if (localStream) {
-      for (const participant of participants) {
-        if (participant !== senderId) {
-          try {
-            addRoomPeer(roomId, participant);
-          } catch (error) {
-            addSystemMessage(`No se pudo mantener la conexión con ${participant}: ${error.message}`);
-          }
-        }
-      }
-    }
     sendRoomMessage('room-join', { roomId, target: owner });
     updateVideoLayout();
     updateCallUI();
@@ -1425,7 +1399,6 @@ async function acceptRoomInvite(roomId) {
   }
 
   try {
-    await ensureLocalStream();
     const owner = roomOwners.get(roomId) || invite.owner || invite.from;
     activeRoom = roomId;
     roomOwners.set(roomId, owner);
@@ -1438,10 +1411,14 @@ async function acceptRoomInvite(roomId) {
     if (!sendRoomMessage('room-join', { roomId, target: owner })) {
       throw new Error('No se pudo solicitar la entrada a la llamada.');
     }
-    for (const participant of invite.participants) {
+    await ensureLocalStream();
+    const participants = roomParticipants.get(roomId) ?? new Set();
+    for (const participant of participants) {
       if (participant === senderId) continue;
       addRoomPeer(roomId, participant);
     }
+    pendingInvites.delete(roomId);
+    incomingGroupInviteRoomId = null;
     elements.addParticipantPanel.hidden = true;
     renderPendingInvites();
     updateVideoLayout();
@@ -1483,24 +1460,14 @@ function rejectRoomInvite() {
 }
 
 function onRoomParticipantJoined(message) {
-  if (activeRoom !== message.roomId) {
-    if (
-      !collapsedRooms.has(message.roomId) ||
-      !activePeer ||
-      !roomParticipants.has(message.roomId)
-    ) {
-      return;
-    }
-    activeRoom = message.roomId;
-    collapsedRooms.delete(message.roomId);
-    callStates.set(activePeer, 'idle');
-    activePeer = null;
-  }
+  if (activeRoom !== message.roomId) return;
   const userId = normalizeUserId(message.userId);
   if (!userId || userId === senderId) return;
-  roomParticipants.get(activeRoom)?.add(userId);
+  const participants = roomParticipants.get(message.roomId);
+  if (!participants) return;
+  participants.add(userId);
   try {
-    addRoomPeer(activeRoom, userId);
+    addRoomPeer(message.roomId, userId);
   } catch (error) {
     addSystemMessage(`No se pudo conectar con ${userId}: ${error.message}`);
   }
@@ -1675,6 +1642,14 @@ async function joinRoomById() {
     roomParticipants.set(roomId, new Set(joined.participants));
     roomParticipants.get(roomId).add(senderId);
     onRoomJoined(joined);
+    for (const participant of roomParticipants.get(roomId)) {
+      if (participant === senderId) continue;
+      try {
+        addRoomPeer(roomId, participant);
+      } catch (error) {
+        addSystemMessage(`No se pudo conectar con ${participant}: ${error.message}`);
+      }
+    }
     elements.joinRoomIdInput.value = '';
     elements.addParticipantPanel.hidden = true;
     elements.addParticipantPanel.dataset.joinMode = '';
