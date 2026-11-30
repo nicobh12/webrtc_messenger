@@ -124,7 +124,11 @@ let pendingRoomCreate = null;
 let screenSharePeers = [];
 
 function updateVideoLayout() {
-  const remoteCount = elements.remoteVideos.querySelectorAll('video').length;
+  // En grupales, #remote-videos aloja las filas y también la tarjeta local.
+  const remoteTiles = Array.from(
+    elements.remoteVideos.querySelectorAll('.video-tile:not(.video-tile--local)')
+  );
+  const remoteCount = remoteTiles.length;
   const hasIncomingCall =
     incomingInviteFrom !== null || incomingGroupInviteRoomId !== null;
   const layoutClass =
@@ -134,18 +138,76 @@ function updateVideoLayout() {
         : 'video-area--idle'
       : remoteCount === 1
         ? 'video-area--one-to-one'
-        : remoteCount === 2
-          ? 'video-area--group-3'
-          : 'video-area--group-many';
+        : 'video-area--group';
 
   elements.videoArea.classList.remove(
     'video-area--idle',
     'video-area--incoming',
     'video-area--one-to-one',
-    'video-area--group-3',
-    'video-area--group-many'
+    'video-area--group',
   );
   elements.videoArea.classList.add(layoutClass);
+  elements.videoArea.removeAttribute('data-rows');
+  elements.videoArea.removeAttribute('data-cols');
+
+  if (layoutClass === 'video-area--group') {
+    const hasLocalVideo = Boolean(localStream);
+    const total = remoteCount + (hasLocalVideo ? 1 : 0);
+    const rowCount =
+      total <= 4 ? Math.ceil(total / 2) : Math.ceil(total / 3);
+    const rowSizes = Array(rowCount).fill(Math.floor(total / rowCount));
+    for (let index = 0; index < total % rowCount; index += 1) {
+      const rowIndex = rowCount === 2 ? rowCount - 1 - index : index;
+      rowSizes[rowIndex] += 1;
+    }
+
+    const rows = Array.from(elements.remoteVideos.children).filter((child) =>
+      child.classList.contains('video-row')
+    );
+    if (rows.length !== rowCount) {
+      rows.splice(0, rows.length, ...Array.from({ length: rowCount }, () => {
+        const row = document.createElement('div');
+        row.className = 'video-row';
+        return row;
+      }));
+      elements.remoteVideos.replaceChildren(...rows);
+    }
+
+    let remoteIndex = 0;
+    rows.forEach((row, index) => {
+      const localInRow = hasLocalVideo && index === rowCount - 1;
+      const rowTiles = remoteTiles.slice(
+        remoteIndex,
+        remoteIndex + rowSizes[index] - (localInRow ? 1 : 0)
+      );
+      remoteIndex += rowTiles.length;
+      if (localInRow) rowTiles.push(localVideoTile);
+
+      if (
+        row.children.length !== rowTiles.length ||
+        rowTiles.some((tile, tileIndex) => row.children[tileIndex] !== tile)
+      ) {
+        row.replaceChildren(...rowTiles);
+      }
+    });
+
+    elements.videoArea.dataset.rows = String(rowCount);
+    elements.videoArea.dataset.cols = String(Math.max(...rowSizes));
+  } else {
+    remoteTiles.forEach((tile, index) => {
+      if (elements.remoteVideos.children[index] !== tile) {
+        elements.remoteVideos.insertBefore(
+          tile,
+          elements.remoteVideos.children[index] ?? null
+        );
+      }
+    });
+    elements.remoteVideos.querySelectorAll('.video-row').forEach((row) => row.remove());
+    if (localVideoTile.parentElement !== elements.videoArea) {
+      elements.videoArea.insertBefore(localVideoTile, elements.remoteVideos);
+    }
+  }
+
   elements.incomingCall.hidden = incomingInviteFrom === null;
   elements.incomingGroupCall.hidden = incomingGroupInviteRoomId === null;
 
@@ -1034,7 +1096,7 @@ function renderPendingInvites() {
     const who = names.length > 1
       ? `${names.slice(0, 2).join(', ')}${remainder > 0 ? ` y ${remainder} más` : ''}`
       : names[0] || invite.from;
-    elements.incomingGroupCallText.textContent = `${who} te invitó${names.length > 1 ? 'n' : ''} a unirte`;
+    elements.incomingGroupCallText.textContent = `${who} te invit${names.length > 1 ? 'aron' : 'ó'} a unirte`;
   }
   updateVideoLayout();
   updateCallUI();
