@@ -10,6 +10,7 @@ const USER_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 
 const localUsers = new Map();
 const remoteUsers = new Map();
+const rooms = new Map();
 const peerLinks = new Map();
 const outboundPeers = new Map();
 const remotePresence = new Map();
@@ -17,6 +18,43 @@ const clientSockets = new Set();
 let presenceSeq = 0;
 
 const hooks = {};
+
+function createRoom(roomId, createdBy) {
+  if (typeof roomId !== 'string' || !roomId || rooms.has(roomId)) return null;
+  const room = { participants: new Set(), createdBy, createdAt: Date.now() };
+  rooms.set(roomId, room);
+  return room;
+}
+
+function joinRoom(roomId, userId) {
+  const room = rooms.get(roomId);
+  if (!room) return null;
+  room.participants.add(userId);
+  return room;
+}
+
+function leaveRoom(roomId, userId) {
+  const room = rooms.get(roomId);
+  if (!room) return null;
+  room.participants.delete(userId);
+  if (room.participants.size === 0) {
+    destroyRoom(roomId);
+    return null;
+  }
+  return room;
+}
+
+function getRoom(roomId) {
+  return rooms.get(roomId) ?? null;
+}
+
+function destroyRoom(roomId) {
+  return rooms.delete(roomId);
+}
+
+function roomParticipants(roomId) {
+  return [...(rooms.get(roomId)?.participants ?? [])];
+}
 
 function setHooks(nextHooks) {
   Object.assign(hooks, nextHooks);
@@ -211,12 +249,19 @@ module.exports = {
   MAX_USER_ID_LENGTH,
   localUsers,
   remoteUsers,
+  rooms,
   peerLinks,
   outboundPeers,
   remotePresence,
   clientSockets,
   hooks,
   setHooks,
+  createRoom,
+  joinRoom,
+  leaveRoom,
+  getRoom,
+  destroyRoom,
+  roomParticipants,
   incrementPresenceSeq,
   log,
   normalizeUserId,

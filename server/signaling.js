@@ -12,12 +12,19 @@ const {
   MAX_USER_ID_LENGTH,
   localUsers,
   remoteUsers,
+  createRoom,
+  joinRoom,
+  leaveRoom,
+  getRoom,
+  destroyRoom,
+  roomParticipants,
   peerLinks,
   outboundPeers,
   remotePresence,
   clientSockets,
   normalizeUserId,
   truncate,
+  directory,
   log,
   sendJson,
   broadcastPresence,
@@ -263,6 +270,8 @@ function handleClientConnection(socket, request) {
 
   socket.on('close', (code, reason) => {
     clientSockets.delete(socket);
+    const userId = socket.__userId;
+    if (userId && (localUsers.get(userId)?.size ?? 0) <= 1) cleanupUserRooms(userId);
     unregisterUser(socket);
 
     const detail = reason.length > 0 ? reason.toString() : 'sin motivo';
@@ -327,6 +336,15 @@ function handleClientMessage(socket, message, clientId) {
     case 'call-hangup':
     case 'call-busy':
       handleClientCallControl(socket, message, clientId);
+      return;
+
+    case 'room-create':
+    case 'room-join':
+    case 'room-leave':
+    case 'room-destroy':
+    case 'room-invite':
+    case 'room-busy':
+      handleClientRoom(socket, message, clientId);
       return;
 
     // WebRTC: el WebSocket solo transporta señalización (Bloque C).
@@ -874,6 +892,300 @@ function handleClientCallControl(socket, message, clientId) {
   log(`Control ${message.type} de ${sender} reenviado a ${targetNode} para ${target}.`);
 }
 
+function sendRoomToUser(userId, payload) {
+  if (localUsers.has(userId) && sendToLocalUser(userId, { ...payload, fromNode: NODE_NAME }) > 0) {
+    return true;
+  }
+
+  const targetNode = remoteUsers.get(userId);
+  const peerSocket = targetNode ? getPeerSocket(targetNode) : null;
+  if (!peerSocket) return false;
+
+  return sendJson(peerSocket, {
+    type: 'peer-room',
+    roomType: payload.type,
+    originNode: NODE_NAME,
+    target: userId,
+    roomId: payload.roomId,
+    participants: payload.participants,
+    targets: payload.targets,
+    userId: payload.userId,
+    reason: payload.reason,
+    owner: payload.owner,
+    delivery: true,
+    ts: payload.ts ?? Date.now(),
+    sender: payload.sender || payload.userId || payload.owner || NODE_NAME,
+  });
+}
+
+function replyToRoomSender(socket, sender, payload) {
+  if (socket) {
+    sendJson(socket, payload);
+  } else {
+    sendRoomToUser(sender, payload);
+  }
+}
+
+function notifyRoomParticipants(roomId, participants, payload) {
+  for (const userId of participants) sendRoomToUser(userId, { ...payload, roomId });
+}
+
+function notifyRoomDestroyed(roomId, participants, owner = null) {
+  const notified = new Set(participants);
+  for (const user of directory()) notified.add(user.userId);
+  notifyRoomParticipants(roomId, [...notified], {
+    type: 'room-destroyed',
+    roomId,
+    owner,
+    ts: Date.now(),
+  });
+}
+
+function cleanupUserRooms(userId) {
+  for (const [roomId, room] of [...rooms.rooms]) {
+    if (!room.participants.has(userId)) continue;
+    const previous = roomParticipants(roomId);
+    const remaining = previous.filter((participant) => participant !== userId);
+    leaveRoom(roomId, userId);
+    notifyRoomParticipants(roomId, remaining, {
+      type: 'room-participant-left',
+      roomId,
+      userId,
+      owner: room.createdBy,
+      ts: Date.now(),
+    });
+    if (remaining.length <= 1) {
+      const ownerId = room.createdBy;
+      destroyRoom(roomId);
+      notifyRoomDestroyed(roomId, remaining, ownerId);
+    }
+  }
+}
+
+function routeRoomRequest(socket, message, sender, target) {
+  const targetNode = remoteUsers.get(target);
+  const peerSocket = targetNode ? getPeerSocket(targetNode) : null;
+  if (!peerSocket) {
+    replyToRoomSender(socket, sender, {
+      type: 'room-error',
+      roomId: message.roomId,
+      reason: 'peer-unreachable',
+    });
+    return;
+  }
+
+  const sent = sendJson(peerSocket, {
+    type: 'peer-room',
+    roomType: message.type,
+    originNode: NODE_NAME,
+    sender,
+    target,
+    roomId: message.roomId,
+    targets: message.targets,
+    ts: Date.now(),
+  });
+  if (!sent) {
+    replyToRoomSender(socket, sender, {
+      type: 'room-error',
+      roomId: message.roomId,
+      reason: 'peer-unreachable',
+    });
+  }
+}
+
+function handleClientRoom(socket, message, clientId, senderOverride = null) {
+  const sender = senderOverride || socket?.__userId;
+  if (!sender) {
+    sendJson(socket, {
+      type: 'error',
+      code: 'not-registered',
+      detail: 'El control de llamada grupal requiere registro previo.',
+      ts: Date.now(),
+    });
+    return;
+  }
+
+  if (message.type === 'room-create') {
+    let roomId =
+      typeof message.roomId === 'string' &&
+      /^[A-Za-z0-9_-]{1,64}$/.test(message.roomId)
+        ? message.roomId
+        : crypto.randomUUID().slice(0, 8);
+    while (getRoom(roomId)) roomId = crypto.randomUUID().slice(0, 8);
+    if (!createRoom(roomId, sender) || !joinRoom(roomId, sender)) {
+      replyToRoomSender(socket, sender, {
+        type: 'room-error',
+        roomId,
+        reason: 'create-failed',
+      });
+      return;
+    }
+
+    replyToRoomSender(socket, sender, {
+      type: 'room-created',
+      roomId,
+      owner: sender,
+      participants: roomParticipants(roomId),
+    });
+    log(`Room ${roomId} creada por ${sender} (${clientId}).`);
+    return;
+  }
+
+  if (message.type === 'room-busy') {
+    const target = normalizeUserId(message.target);
+    if (target && target !== sender) {
+      sendRoomToUser(target, {
+        type: 'room-busy',
+        roomId: message.roomId,
+        sender,
+        ts: Date.now(),
+      });
+    }
+    return;
+  }
+
+  const roomId =
+    typeof message.roomId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(message.roomId)
+      ? message.roomId
+      : null;
+  if (!roomId) {
+    replyToRoomSender(socket, sender, {
+      type: 'room-error',
+      roomId: null,
+      reason: 'invalid-room',
+    });
+    return;
+  }
+
+  const owner =
+    normalizeUserId(message.target) ||
+    (message.type === 'room-join' ? normalizeUserId(message.owner) : null);
+  if (owner && owner !== sender && !getRoom(roomId)) {
+    routeRoomRequest(socket, message, sender, owner);
+    return;
+  }
+
+  const room = getRoom(roomId);
+  if (!room) {
+    const peers = [...peerLinks.keys()];
+    if (!owner && peers.length > 0) {
+      for (const nodeId of peers) {
+        const peerSocket = getPeerSocket(nodeId);
+        if (peerSocket) {
+          sendJson(peerSocket, {
+            type: 'peer-room',
+            roomType: 'room-join',
+            originNode: NODE_NAME,
+            sender,
+            target: sender,
+            roomId,
+            lookup: true,
+            ts: Date.now(),
+          });
+        }
+      }
+      return;
+    }
+    replyToRoomSender(socket, sender, { type: 'room-error', roomId, reason: 'not-found' });
+    return;
+  }
+
+  if (message.type === 'room-join') {
+    const previous = roomParticipants(roomId);
+    joinRoom(roomId, sender);
+    const participants = roomParticipants(roomId);
+    replyToRoomSender(socket, sender, {
+      type: 'room-joined',
+      roomId,
+      owner: room.createdBy,
+      participants,
+    });
+    if (!previous.includes(sender)) {
+      notifyRoomParticipants(
+        roomId,
+        previous,
+        {
+          type: 'room-participant-joined',
+          roomId,
+          userId: sender,
+          owner: room.createdBy,
+          ts: Date.now(),
+        }
+      );
+    }
+    return;
+  }
+
+  if (message.type === 'room-invite') {
+    if (!room.participants.has(sender)) {
+      replyToRoomSender(socket, sender, {
+        type: 'room-error',
+        roomId,
+        reason: 'not-participant',
+      });
+      return;
+    }
+    const targets = Array.isArray(message.targets)
+      ? [...new Set(message.targets.map(normalizeUserId).filter((id) => id && id !== sender))]
+      : [];
+    if (targets.length === 0) {
+      replyToRoomSender(socket, sender, {
+        type: 'room-error',
+        roomId,
+        reason: 'invalid-targets',
+      });
+      return;
+    }
+    const invite = {
+      type: 'room-invite',
+      roomId,
+      sender,
+      owner: room.createdBy,
+      participants: roomParticipants(roomId),
+      targets,
+      ts: Date.now(),
+    };
+    for (const target of targets) sendRoomToUser(target, invite);
+    return;
+  }
+
+  if (message.type === 'room-leave') {
+    if (!room.participants.has(sender)) return;
+    const previous = roomParticipants(roomId);
+    const remaining = previous.filter((userId) => userId !== sender);
+    leaveRoom(roomId, sender);
+    notifyRoomParticipants(roomId, remaining, {
+      type: 'room-participant-left',
+      roomId,
+      userId: sender,
+      owner: room.createdBy,
+      ts: Date.now(),
+    });
+    if (remaining.length <= 1) {
+      const ownerId = room.createdBy;
+      destroyRoom(roomId);
+      notifyRoomDestroyed(roomId, remaining, ownerId);
+    }
+    log(`Usuario ${sender} salió del room ${roomId}.`);
+    return;
+  }
+
+  if (message.type === 'room-destroy') {
+    if (room.createdBy !== sender) {
+      replyToRoomSender(socket, sender, {
+        type: 'room-error',
+        roomId,
+        reason: 'not-owner',
+      });
+      return;
+    }
+    const participants = roomParticipants(roomId);
+    const ownerId = room.createdBy;
+    destroyRoom(roomId);
+    notifyRoomDestroyed(roomId, participants, ownerId);
+  }
+}
+
 // -------------------------------------------------------- Mensajes de nodos
 
 function isDuplicatePeerMessage(key) {
@@ -916,9 +1228,81 @@ function handlePeerMessage(socket, raw) {
     case 'peer-signal':
       handlePeerSignal(socket, message);
       break;
+    case 'peer-room':
+      handlePeerRoom(socket, message);
+      break;
     default:
       log(`Mensaje peer desconocido de ${socket.__nodeId}: ${message.type}`);
   }
+}
+
+function handlePeerRoom(socket, message) {
+  const originNode =
+    typeof message.originNode === 'string' ? message.originNode : socket.__nodeId;
+  const sender = normalizeUserId(message.sender);
+  const target = normalizeUserId(message.target);
+  const roomType = message.roomType;
+  const allowedTypes = new Set([
+    'room-created',
+    'room-join',
+    'room-joined',
+    'room-leave',
+    'room-destroy',
+    'room-invite',
+    'room-participant-joined',
+    'room-participant-left',
+    'room-destroyed',
+    'room-error',
+    'room-busy',
+  ]);
+  if (originNode !== socket.__nodeId || !sender || !target || !allowedTypes.has(roomType)) {
+    log(`peer-room inválido de ${originNode}; se descarta.`);
+    return;
+  }
+
+  if (message.lookup === true) {
+    if (roomType === 'room-join' && getRoom(message.roomId)) {
+      handleClientRoom(
+        null,
+        { ...message, type: roomType, target: undefined, owner: undefined },
+        `lookup:${originNode}`,
+        sender
+      );
+    }
+    return;
+  }
+
+  if (!localUsers.has(target)) {
+    log(`peer-room dirigido a un usuario no local (${target}); se descarta.`);
+    return;
+  }
+
+  if (message.delivery === true) {
+    sendToLocalUser(target, {
+      type: roomType,
+      roomId: message.roomId,
+      sender,
+      owner: message.owner,
+      participants: message.participants,
+      targets: message.targets,
+      userId: message.userId,
+      reason: message.reason,
+      ts: message.ts,
+      fromNode: originNode,
+    });
+    return;
+  }
+
+  handleClientRoom(
+    null,
+    {
+      ...message,
+      type: roomType,
+      target: undefined,
+    },
+    `peer:${originNode}`,
+    sender
+  );
 }
 
 function handlePeerHello(socket, message) {
@@ -1006,6 +1390,7 @@ function handlePeerPresence(socket, message) {
     if (remoteUsers.get(userId) === nodeId) {
       remoteUsers.delete(userId);
       log(`Usuario "${userId}" desconectado de ${nodeId}.`);
+      cleanupUserRooms(userId);
     }
   } else {
     log(`Evento de presencia desconocido de ${nodeId}: ${message.event}`);

@@ -77,6 +77,11 @@
               <button id="accept-call" type="button">Aceptar</button>
               <button id="reject-call" type="button">Rechazar</button>
             </div>
+            <div id="incoming-group-call" hidden>
+              <span id="incoming-group-call-text"></span>
+              <button id="accept-group-call" type="button">Unirse</button>
+              <button id="reject-group-call" type="button">Rechazar</button>
+            </div>
 
             <article class="video-tile video-tile--local" aria-label="Video local">
               <video id="local-video" autoplay muted playsinline></video>
@@ -143,6 +148,13 @@
               Colgar
             </button>
 
+            <button type="button" class="control" id="add-participant" hidden>
+              Añadir participante
+            </button>
+            <button type="button" class="control" id="join-room-by-id-button">
+              Unirse por ID
+            </button>
+
             <button
               type="button"
               class="control"
@@ -191,6 +203,28 @@
               Probar cámara
             </button>
           </div>
+          <section id="add-participant-panel" hidden aria-label="Añadir participantes">
+            <div class="add-participant-panel__heading">
+              <strong>Añadir participante</strong>
+              <button id="close-add-participant" type="button" aria-label="Cerrar">×</button>
+            </div>
+            <p id="add-participant-hint"></p>
+            <div id="add-participant-list"></div>
+            <div id="room-id-share" hidden>
+              <label for="room-id-value">ID para compartir</label>
+              <div>
+                <input id="room-id-value" type="text" readonly />
+                <button id="copy-room-id" type="button">Copiar</button>
+              </div>
+            </div>
+            <div class="room-join-by-id">
+              <label for="join-room-id">Unirse por ID</label>
+              <div>
+                <input id="join-room-id" type="text" maxlength="64" autocomplete="off" />
+                <button id="join-room" type="button">Unirse</button>
+              </div>
+            </div>
+          </section>
         </section>
 
         <aside class="chat-panel" aria-labelledby="chat-title">
@@ -300,5 +334,6 @@
         </aside>
       </main>
     </div>
+    <div id="group-invite-chip" hidden aria-live="polite"></div>
   </body>
 </html>

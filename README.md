@@ -109,6 +109,14 @@ El indicador aparece junto al selector de destinatario y como punto en cada usua
 
 La llamada usa el mismo canal de señalización que el chat, pero los medios viajan por SRTP.
 
+### Llamada grupal mesh
+
+Selecciona dos o más destinatarios y pulsa **Iniciar videollamada** para crear una llamada grupal; también se puede añadir a alguien desde una llamada 1 a 1. Cada par establece su propia `RTCPeerConnection` (mesh), mientras el servidor solo conserva el identificador interno y el conjunto de participantes de cada llamada. El identificador se muestra únicamente en el panel para compartir o unirse por ID; no se presenta como el nombre de una sala.
+
+La llamada grupal se crea al iniciar la invitación, aunque nadie la haya aceptado todavía; el vídeo P2P solo se negocia al aceptar/entrar. Rechazar una invitación conserva un acceso para unirse más tarde mientras la llamada siga activa. Al salir, se elimina únicamente al participante que salió. Si quedan dos, sus clientes vuelven al estado 1 a 1, pero el registro de la llamada permanece temporalmente para permitir que alguien vuelva a unirse; cuando quede una sola persona, el servidor destruye la llamada y notifica a los invitados pendientes.
+
+Al salir o desconectarse, se cierran las conexiones P2P de ese participante. Si vuelve a unirse mientras la llamada existe, `ensurePeerConnection` las crea de nuevo. Compartir pantalla reemplaza la pista de vídeo en cada conexión de la malla.
+
 ### Transferencia P2P de archivos
 
 Los archivos se envían por el `RTCDataChannel` existente, sin pasar por el servidor:

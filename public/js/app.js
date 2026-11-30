@@ -7,6 +7,7 @@ import {
   P2P_STATE_LABELS,
   clearLastDisconnectedPeer,
   closeAllPeerConnections,
+  closePeerConnection,
   configureWebRTC,
   addLocalTracks,
   ensurePeerConnection,
@@ -79,10 +80,26 @@ const elements = {
   remoteVideoTemplate: document.getElementById('remote-video-template'),
   incomingCall: document.getElementById('incoming-call'),
   incomingCallFrom: document.getElementById('incoming-call-from'),
+  incomingGroupCall: document.getElementById('incoming-group-call'),
+  incomingGroupCallText: document.getElementById('incoming-group-call-text'),
+  acceptGroupCallButton: document.getElementById('accept-group-call'),
+  rejectGroupCallButton: document.getElementById('reject-group-call'),
   acceptCallButton: document.getElementById('accept-call'),
   rejectCallButton: document.getElementById('reject-call'),
   startCallButton: document.getElementById('start-call'),
   hangupButton: document.getElementById('hangup'),
+  addParticipantButton: document.getElementById('add-participant'),
+  addParticipantPanel: document.getElementById('add-participant-panel'),
+  closeAddParticipantButton: document.getElementById('close-add-participant'),
+  addParticipantHint: document.getElementById('add-participant-hint'),
+  addParticipantList: document.getElementById('add-participant-list'),
+  roomIdShare: document.getElementById('room-id-share'),
+  roomIdValue: document.getElementById('room-id-value'),
+  copyRoomIdButton: document.getElementById('copy-room-id'),
+  joinRoomIdInput: document.getElementById('join-room-id'),
+  joinRoomButton: document.getElementById('join-room'),
+  joinRoomByIdButton: document.getElementById('join-room-by-id-button'),
+  groupInviteChip: document.getElementById('group-invite-chip'),
   muteButton: document.getElementById('btn-mute'),
   cameraButton: document.getElementById('btn-camera'),
   toggleScreenButton: document.getElementById('toggle-screen'),
@@ -95,11 +112,21 @@ const elements = {
 const localVideoTile = elements.localVideo.closest('.video-tile');
 const remoteVideoElements = new Map();
 const callStates = new Map();
+const roomParticipants = new Map();
+const pendingInvites = new Map();
+const roomOwners = new Map();
+const collapsedRooms = new Set();
+const pendingRoomJoins = new Map();
 const mediaSupported = Media.isSupported();
+let activeRoom = null;
+let incomingGroupInviteRoomId = null;
+let pendingRoomCreate = null;
+let screenSharePeers = [];
 
 function updateVideoLayout() {
   const remoteCount = elements.remoteVideos.querySelectorAll('video').length;
-  const hasIncomingCall = incomingInviteFrom !== null;
+  const hasIncomingCall =
+    incomingInviteFrom !== null || incomingGroupInviteRoomId !== null;
   const layoutClass =
     remoteCount === 0
       ? hasIncomingCall
@@ -119,13 +146,26 @@ function updateVideoLayout() {
     'video-area--group-many'
   );
   elements.videoArea.classList.add(layoutClass);
-  elements.incomingCall.hidden = !hasIncomingCall;
+  elements.incomingCall.hidden = incomingInviteFrom === null;
+  elements.incomingGroupCall.hidden = incomingGroupInviteRoomId === null;
 
   elements.incomingCallFrom.textContent = incomingInviteFrom ?? '';
   localVideoTile.classList.toggle(
     'video-tile--local-visible',
-    Boolean(localStream) || activePeer !== null || incomingInviteFrom !== null
+    Boolean(localStream) ||
+      activePeer !== null ||
+      activeRoom !== null ||
+      incomingInviteFrom !== null ||
+      incomingGroupInviteRoomId !== null
   );
+}
+
+function isInGroupCall() {
+  return activeRoom !== null;
+}
+
+function isInCall() {
+  return activePeer !== null || activeRoom !== null;
 }
 
 function normalizeUserId(value) {
@@ -750,8 +790,21 @@ function stopLocalStream() {
 // addTrack permitiría cámara y pantalla simultáneas, pero requiere renegociar
 // y aumenta el ancho de banda; aquí son mutuamente exclusivas. El audio de
 // pantalla puede añadirse con getDisplayMedia({ video: true, audio: true }).
+function getCallPeers() {
+  if (activeRoom !== null) {
+    return [...(roomParticipants.get(activeRoom) ?? [])].filter((peer) => peer !== senderId);
+  }
+  return activePeer ? [activePeer] : [];
+}
+
+function isCallSessionActive(roomId, peer) {
+  return roomId !== null
+    ? activeRoom === roomId
+    : activePeer === peer && callStates.get(peer) === 'in-call';
+}
+
 async function startScreenShare() {
-  if (!activePeer || callStates.get(activePeer) !== 'in-call') {
+  if (!isInCall() || (!activeRoom && callStates.get(activePeer) !== 'in-call')) {
     addSystemMessage('Inicia una llamada antes de compartir pantalla');
     return;
   }
@@ -761,16 +814,22 @@ async function startScreenShare() {
     return;
   }
 
+  const sessionRoom = activeRoom;
   const target = activePeer;
+  const targets = getCallPeers();
+  if (targets.length === 0) {
+    addSystemMessage('No hay participantes conectados para compartir pantalla');
+    return;
+  }
   let capturedStream = null;
   let cameraTrack = null;
-  let replacedVideo = false;
+  const replacedTargets = [];
   isStartingScreenShare = true;
   updateCallUI();
 
   try {
     capturedStream = await Media.getDisplayMedia();
-    if (activePeer !== target || callStates.get(target) !== 'in-call') {
+    if (!isCallSessionActive(sessionRoom, target)) {
       Media.stopStream(capturedStream);
       return;
     }
@@ -789,22 +848,22 @@ async function startScreenShare() {
       return;
     }
 
-    const replaced = await replaceVideoTrack(target, screenTrack);
-    if (!replaced) {
-      Media.stopStream(capturedStream);
-      addSystemMessage('No se pudo reemplazar el video');
-      return;
+    for (const peer of targets) {
+      if (!(await replaceVideoTrack(peer, screenTrack))) {
+        throw new Error(`No se pudo reemplazar el video de ${peer}`);
+      }
+      replacedTargets.push(peer);
     }
-    replacedVideo = true;
 
-    if (activePeer !== target || callStates.get(target) !== 'in-call') {
-      await replaceVideoTrack(target, cameraTrack);
+    if (!isCallSessionActive(sessionRoom, target)) {
+      await Promise.all(replacedTargets.map((peer) => replaceVideoTrack(peer, cameraTrack)));
       Media.stopStream(capturedStream);
       return;
     }
 
     screenStream = capturedStream;
     cameraTrackBackup = cameraTrack;
+    screenSharePeers = targets;
     isSharingScreen = true;
     Media.attachLocalVideo(elements.localVideo, screenStream);
     Media.onScreenEnded(screenTrack, () => {
@@ -815,16 +874,14 @@ async function startScreenShare() {
     if (screenTrack.readyState === 'ended') await stopScreenShare();
     updateVideoLayout();
   } catch (error) {
-    if (
-      replacedVideo &&
-      cameraTrack &&
-      activePeer === target &&
-      callStates.get(target) === 'in-call'
-    ) {
-      try {
-        await replaceVideoTrack(target, cameraTrack);
-      } catch (restoreError) {
-        addSystemMessage(`No se pudo restaurar la cámara: ${restoreError.message}`);
+    if (cameraTrack) {
+      const restoreResults = await Promise.allSettled(
+        replacedTargets.map((peer) => replaceVideoTrack(peer, cameraTrack))
+      );
+      for (const result of restoreResults) {
+        if (result.status === 'rejected') {
+          addSystemMessage(`No se pudo restaurar la cámara: ${result.reason.message}`);
+        }
       }
     }
     if (capturedStream && capturedStream !== screenStream) {
@@ -843,34 +900,32 @@ async function stopScreenShare() {
 
   const streamToStop = screenStream;
   const trackToRestore = cameraTrackBackup;
-  const target = activePeer;
+  const targets = screenSharePeers;
   isSharingScreen = false;
   isStoppingScreenShare = true;
   screenStream = null;
   cameraTrackBackup = null;
+  screenSharePeers = [];
   updateCallUI();
 
   screenShareStopPromise = (async () => {
     try {
-      if (target && trackToRestore) {
-        const restored = await replaceVideoTrack(target, trackToRestore);
-        if (
-          !restored &&
-          activePeer === target &&
-          callStates.get(target) === 'in-call' &&
-          directory.some((user) => user.userId === target)
-        ) {
-          addSystemMessage('No se pudo restaurar la cámara en la llamada');
+      if (trackToRestore) {
+        const activePeers = new Set(getCallPeers());
+        const restoreResults = await Promise.all(
+          targets.filter((peer) => activePeers.has(peer)).map(async (peer) => ({
+            peer,
+            restored: await replaceVideoTrack(peer, trackToRestore),
+          }))
+        );
+        for (const result of restoreResults) {
+          if (!result.restored && directory.some((user) => user.userId === result.peer)) {
+            addSystemMessage(`No se pudo restaurar la cámara de ${result.peer}`);
+          }
         }
       }
     } catch (error) {
-      if (
-        activePeer === target &&
-        callStates.get(target) === 'in-call' &&
-        directory.some((user) => user.userId === target)
-      ) {
-        addSystemMessage(`No se pudo restaurar la cámara: ${error.message}`);
-      }
+      addSystemMessage(`No se pudo restaurar la cámara: ${error.message}`);
     } finally {
       if (streamToStop) Media.stopStream(streamToStop);
       if (localStream) {
@@ -891,15 +946,160 @@ async function stopScreenShare() {
   }
 }
 
+function sendRoomMessage(type, details = {}) {
+  if (!registered || !socket || socket.readyState !== WebSocket.OPEN) {
+    addSystemMessage('No hay conexión de señalización para controlar la llamada grupal.');
+    return false;
+  }
+
+  try {
+    socket.send(JSON.stringify({ type, ...details }));
+    return true;
+  } catch (error) {
+    addSystemMessage(`No se pudo enviar el control de llamada grupal: ${error.message}`);
+    return false;
+  }
+}
+
+function requestRoomCreate() {
+  if (pendingRoomCreate) return Promise.reject(new Error('Ya se está creando una llamada grupal.'));
+
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      pendingRoomCreate = null;
+      reject(new Error('El servidor no respondió al crear la llamada grupal.'));
+    }, 10000);
+    pendingRoomCreate = {
+      resolve: (message) => {
+        window.clearTimeout(timer);
+        pendingRoomCreate = null;
+        resolve(message);
+      },
+      reject: (error) => {
+        window.clearTimeout(timer);
+        pendingRoomCreate = null;
+        reject(error);
+      },
+    };
+
+    if (!sendRoomMessage('room-create')) {
+      window.clearTimeout(timer);
+      pendingRoomCreate = null;
+      reject(new Error('No se pudo solicitar la creación de la llamada grupal.'));
+    }
+  });
+}
+
+function renderPendingInvites() {
+  elements.groupInviteChip.replaceChildren();
+  elements.groupInviteChip.hidden = pendingInvites.size === 0;
+  if (pendingInvites.size === 0) {
+    incomingGroupInviteRoomId = null;
+    updateVideoLayout();
+    return;
+  }
+
+  if (
+    incomingGroupInviteRoomId === null ||
+    !pendingInvites.has(incomingGroupInviteRoomId) ||
+    pendingInvites.get(incomingGroupInviteRoomId).dismissed
+  ) {
+    incomingGroupInviteRoomId =
+      [...pendingInvites].find(([, invite]) => !invite.dismissed)?.[0] ?? null;
+  }
+
+  for (const [roomId] of pendingInvites) {
+    const chip = document.createElement('span');
+    chip.textContent = 'Llamada grupal · ';
+    const join = document.createElement('button');
+    join.type = 'button';
+    join.textContent = 'Unirse';
+    join.addEventListener('click', () => {
+      acceptRoomInvite(roomId).catch((error) => {
+        addSystemMessage(`No se pudo unir a la llamada grupal: ${error.message}`);
+      });
+    });
+    chip.append(join);
+    elements.groupInviteChip.append(chip);
+  }
+
+  const invite = incomingGroupInviteRoomId
+    ? pendingInvites.get(incomingGroupInviteRoomId)
+    : null;
+  if (invite) {
+    const names = [...new Set(invite.participants)]
+      .filter((userId) => userId !== senderId)
+      .slice(0, 3);
+    const remainder = Math.max(0, invite.participants.length - 1 - 2);
+    const who = names.length > 1
+      ? `${names.slice(0, 2).join(', ')}${remainder > 0 ? ` y ${remainder} más` : ''}`
+      : names[0] || invite.from;
+    elements.incomingGroupCallText.textContent = `${who} te invitó${names.length > 1 ? 'n' : ''} a unirte`;
+  }
+  updateVideoLayout();
+  updateCallUI();
+}
+
+function renderAddParticipantPanel() {
+  const inActiveCall =
+    activeRoom !== null ||
+    (activePeer !== null && callStates.get(activePeer) === 'in-call');
+  elements.addParticipantButton.hidden = !inActiveCall;
+  elements.addParticipantPanel.hidden =
+    elements.addParticipantPanel.hidden || (!inActiveCall && !elements.addParticipantPanel.dataset.joinMode);
+
+  elements.addParticipantList.hidden = !inActiveCall;
+  const participants =
+    activeRoom !== null ? roomParticipants.get(activeRoom) ?? new Set() : new Set([senderId, activePeer]);
+  elements.addParticipantHint.textContent = inActiveCall
+    ? activeRoom
+      ? 'Invita a alguien a esta llamada. La conexión de video es directa entre participantes.'
+      : 'Comparte una invitación directa o invita a alguien para crear una llamada grupal.'
+    : 'Introduce el ID que te compartieron para unirte a una llamada activa.';
+  elements.roomIdShare.hidden = activeRoom === null;
+  elements.roomIdValue.value = activeRoom ?? '';
+  elements.addParticipantList.replaceChildren();
+
+  const candidates = directory.filter(
+    (user) => user.userId !== senderId && !participants.has(user.userId)
+  );
+  if (candidates.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'panel-heading__hint';
+    empty.textContent = 'No hay otros usuarios disponibles para invitar.';
+    elements.addParticipantList.append(empty);
+  }
+
+  for (const user of candidates) {
+    const row = document.createElement('div');
+    row.className = 'add-participant-row';
+    const name = document.createElement('span');
+    name.textContent = user.userId;
+    const invite = document.createElement('button');
+    invite.type = 'button';
+    invite.textContent = 'Invitar';
+    invite.disabled = !registered;
+    invite.addEventListener('click', () => {
+      inviteParticipant(user.userId).catch((error) => {
+        addSystemMessage(`No se pudo invitar a ${user.userId}: ${error.message}`);
+      });
+    });
+    row.append(name, invite);
+    elements.addParticipantList.append(row);
+  }
+}
+
 function updateCallUI() {
   const state = activePeer ? callStates.get(activePeer) : 'idle';
   const isCalling = state === 'calling';
-  const isInCall = state === 'in-call';
-  const isIncoming = incomingInviteFrom !== null;
+  const isLiveCall =
+    activeRoom !== null || (activePeer !== null && state === 'in-call');
+  const isIncoming =
+    incomingInviteFrom !== null || incomingGroupInviteRoomId !== null;
 
   const audioEnabled = Media.getAudioTrack(localStream)?.enabled !== false;
   const cameraEnabled = Media.getVideoTrack(localStream)?.enabled !== false;
-  elements.startCallButton.hidden = isInCall || isIncoming;
+  elements.startCallButton.hidden = isLiveCall || isIncoming;
   elements.startCallButton.disabled =
     !mediaSupported || (!registered && !isCalling) || isStartingCall;
   elements.startCallButton.classList.toggle('is-calling', isCalling);
@@ -912,18 +1112,24 @@ function updateCallUI() {
     ? 'Cancelar la llamada pendiente'
     : 'Iniciar una videollamada con el destinatario seleccionado';
 
-  elements.hangupButton.hidden = !isInCall;
-  elements.hangupButton.disabled = !isInCall || isHangingUp;
-  elements.toggleScreenButton.hidden = !isInCall;
+  elements.hangupButton.hidden = !isLiveCall;
+  elements.hangupButton.disabled = !isLiveCall || isHangingUp;
+  elements.toggleScreenButton.hidden = !isLiveCall;
   elements.toggleScreenButton.disabled =
-    !isInCall || isStartingScreenShare || isStoppingScreenShare;
+    !isLiveCall || isStartingScreenShare || isStoppingScreenShare;
+  elements.hangupButton.title = activeRoom
+    ? 'Salir de la llamada grupal sin desconectar a los demás'
+    : 'Colgar la llamada activa';
+  setControlLabel(elements.hangupButton, activeRoom ? 'Salir' : 'Colgar');
   elements.toggleScreenButton.classList.toggle('is-sharing', isSharingScreen);
   elements.acceptCallButton.disabled = isAcceptingCall;
   elements.rejectCallButton.disabled = false;
-  elements.muteButton.disabled = !isInCall || !localStream;
-  elements.cameraButton.disabled = !isInCall || !localStream;
+  elements.acceptGroupCallButton.disabled = incomingGroupInviteRoomId === null;
+  elements.rejectGroupCallButton.disabled = incomingGroupInviteRoomId === null;
+  elements.muteButton.disabled = !isLiveCall || !localStream;
+  elements.cameraButton.disabled = !isLiveCall || !localStream;
   elements.testCamera.disabled =
-    !mediaSupported || isStartingCall || isCalling || isInCall || isIncoming;
+    !mediaSupported || isStartingCall || isCalling || isLiveCall || isIncoming;
 
   setControlLabel(elements.muteButton, audioEnabled ? 'Mutear' : 'Activar micrófono');
   setControlLabel(elements.cameraButton, cameraEnabled ? 'Apagar cámara' : 'Encender cámara');
@@ -937,6 +1143,484 @@ function updateCallUI() {
   elements.toggleScreenButton.title = isSharingScreen
     ? 'Dejar de compartir pantalla'
     : 'Compartir pantalla durante la llamada';
+  renderAddParticipantPanel();
+}
+
+function addRoomPeer(roomId, peerId) {
+  if (!peerId || peerId === senderId || !localStream) return;
+  registerRemoteTrackHandler(peerId);
+  ensurePeerConnection(peerId);
+  addLocalTracks(peerId, localStream);
+  if (isSharingScreen && screenStream) {
+    const screenTrack = Media.getScreenTrack(screenStream);
+    if (screenTrack) {
+      replaceVideoTrack(peerId, screenTrack).then((replaced) => {
+        if (!replaced) addSystemMessage(`No se pudo compartir pantalla con ${peerId}.`);
+      }).catch((error) => {
+        addSystemMessage(`No se pudo compartir pantalla con ${peerId}: ${error.message}`);
+      });
+    }
+  }
+  roomParticipants.get(roomId)?.add(peerId);
+}
+
+async function inviteParticipant(userId) {
+  const target = normalizeUserId(userId);
+  if (!target || target === senderId || !isInCall()) return;
+
+  if (activeRoom === null) {
+    await promoteToOneToOneToGroup([target]);
+    return;
+  }
+
+  const owner = roomOwners.get(activeRoom);
+  if (!sendRoomMessage('room-invite', {
+    roomId: activeRoom,
+    target: owner,
+    targets: [target],
+  })) {
+    throw new Error('No se pudo enviar la invitación.');
+  }
+}
+
+async function promoteToOneToOneToGroup(targets) {
+  if (activePeer === null || callStates.get(activePeer) !== 'in-call') return;
+  const previousPeer = activePeer;
+  for (const oldRoomId of [...collapsedRooms]) {
+    if (!roomParticipants.get(oldRoomId)?.has(previousPeer)) continue;
+    sendRoomMessage('room-leave', {
+      roomId: oldRoomId,
+      target: roomOwners.get(oldRoomId),
+    });
+    collapsedRooms.delete(oldRoomId);
+    roomParticipants.delete(oldRoomId);
+    roomOwners.delete(oldRoomId);
+  }
+  const room = await requestRoomCreate();
+  const roomId = room.roomId;
+  roomOwners.set(roomId, room.owner || senderId);
+  roomParticipants.set(roomId, new Set([senderId, previousPeer]));
+  activeRoom = roomId;
+  activePeer = null;
+  callStates.set(previousPeer, 'idle');
+  updateVideoLayout();
+  updateCallUI();
+
+  const inviteTargets = [...new Set([previousPeer, ...targets])]
+    .filter((target) => target && target !== senderId);
+  for (const target of inviteTargets) {
+    sendRoomMessage('room-invite', {
+      roomId,
+      target: roomOwners.get(roomId),
+      targets: [target],
+    });
+  }
+
+  for (const target of [previousPeer, ...targets]) {
+    try {
+      addRoomPeer(roomId, target);
+    } catch (error) {
+      addSystemMessage(`No se pudo conectar con ${target} en la llamada grupal: ${error.message}`);
+    }
+  }
+  elements.addParticipantPanel.hidden = true;
+  updateVideoLayout();
+  updateCallUI();
+}
+
+async function createGroupCall(targets) {
+  const uniqueTargets = [...new Set(targets)]
+    .map(normalizeUserId)
+    .filter((target) => target && target !== senderId);
+  if (uniqueTargets.length < 2) {
+    if (uniqueTargets[0]) await startCall(uniqueTargets[0]);
+    return;
+  }
+  if (isInCall() || incomingInviteFrom || incomingGroupInviteRoomId || isStartingCall) {
+    addSystemMessage('Ya estás en una llamada.');
+    return;
+  }
+
+  isStartingCall = true;
+  updateCallUI();
+  try {
+    await ensureLocalStream();
+    const room = await requestRoomCreate();
+    const roomId = room.roomId;
+    activeRoom = roomId;
+    roomOwners.set(roomId, room.owner || senderId);
+    roomParticipants.set(roomId, new Set([senderId]));
+    updateVideoLayout();
+    updateCallUI();
+
+    for (const target of uniqueTargets) {
+      sendRoomMessage('room-invite', {
+        roomId,
+        target: roomOwners.get(roomId),
+        targets: [target],
+      });
+    }
+  } catch (error) {
+    addSystemMessage(`No se pudo iniciar la llamada grupal: ${error.message}`);
+    if (localStream && !isInCall()) stopLocalStream();
+  } finally {
+    isStartingCall = false;
+    updateCallUI();
+  }
+}
+
+function onRoomCreated(message) {
+  if (pendingRoomCreate) pendingRoomCreate.resolve(message);
+}
+
+function onRoomJoined(message) {
+  const roomId = message.roomId;
+  if (typeof roomId !== 'string') return;
+  if (activeRoom !== roomId) {
+    const pendingJoin = pendingRoomJoins.get(roomId);
+    if (!pendingJoin) return;
+    pendingJoin.resolve(message);
+    return;
+  }
+
+  if (message.owner) roomOwners.set(roomId, message.owner);
+  const participants = new Set(
+    Array.isArray(message.participants) ? message.participants : []
+  );
+  participants.add(senderId);
+  roomParticipants.set(roomId, participants);
+  for (const participant of participants) {
+    if (participant === senderId) continue;
+    try {
+      addRoomPeer(roomId, participant);
+    } catch (error) {
+      addSystemMessage(`No se pudo conectar con ${participant}: ${error.message}`);
+    }
+  }
+  updateVideoLayout();
+  updateCallUI();
+}
+
+function onRoomInvite(message) {
+  const roomId = typeof message.roomId === 'string' ? message.roomId : null;
+  const from = normalizeUserId(message.sender);
+  if (!roomId || !from || from === senderId) return;
+  const owner = normalizeUserId(message.owner) || from;
+  roomOwners.set(roomId, owner);
+
+  if (activeRoom === roomId) return;
+  if (activePeer === from && callStates.get(from) === 'in-call') {
+    const participants = new Set(
+      Array.isArray(message.participants) ? message.participants : [from]
+    );
+    participants.add(senderId);
+    activeRoom = roomId;
+    roomParticipants.set(roomId, participants);
+    activePeer = null;
+    callStates.set(from, 'idle');
+    if (localStream) {
+      for (const participant of participants) {
+        if (participant !== senderId) {
+          try {
+            addRoomPeer(roomId, participant);
+          } catch (error) {
+            addSystemMessage(`No se pudo mantener la conexión con ${participant}: ${error.message}`);
+          }
+        }
+      }
+    }
+    sendRoomMessage('room-join', { roomId, target: owner });
+    updateVideoLayout();
+    updateCallUI();
+    return;
+  }
+
+  if (isInCall() || incomingInviteFrom !== null || isStartingCall) {
+    sendRoomMessage('room-busy', { roomId, target: from });
+    return;
+  }
+
+  const participants = Array.isArray(message.participants)
+    ? message.participants.map(normalizeUserId).filter(Boolean)
+    : [from];
+  pendingInvites.set(roomId, {
+    from,
+    participants: [...new Set([...participants, from])],
+    owner,
+    ts: Date.now(),
+    dismissed: false,
+  });
+  incomingGroupInviteRoomId = roomId;
+  renderPendingInvites();
+}
+
+async function acceptRoomInvite(roomId) {
+  const invite = pendingInvites.get(roomId);
+  if (!invite || isInCall() || incomingInviteFrom !== null) return;
+  if (!registered || !mediaSupported) {
+    addSystemMessage('No se puede unir a la llamada mientras no haya conexión o medios disponibles.');
+    return;
+  }
+
+  try {
+    await ensureLocalStream();
+    const owner = roomOwners.get(roomId) || invite.owner || invite.from;
+    activeRoom = roomId;
+    roomOwners.set(roomId, owner);
+    roomParticipants.set(
+      roomId,
+      new Set([...invite.participants, senderId])
+    );
+    incomingGroupInviteRoomId = null;
+    pendingInvites.delete(roomId);
+    if (!sendRoomMessage('room-join', { roomId, target: owner })) {
+      throw new Error('No se pudo solicitar la entrada a la llamada.');
+    }
+    for (const participant of invite.participants) {
+      if (participant === senderId) continue;
+      addRoomPeer(roomId, participant);
+    }
+    elements.addParticipantPanel.hidden = true;
+    renderPendingInvites();
+    updateVideoLayout();
+    updateCallUI();
+  } catch (error) {
+    if (activeRoom === roomId) {
+      sendRoomMessage('room-leave', {
+        roomId,
+        target: roomOwners.get(roomId),
+      });
+      for (const participant of roomParticipants.get(roomId) ?? []) {
+        if (participant === senderId) continue;
+        try {
+          removeLocalTracks(participant);
+        } catch (removeError) {
+          logP2P(`No se pudieron limpiar los tracks de ${participant}: ${removeError.message}`);
+        }
+      }
+      activeRoom = null;
+      roomParticipants.delete(roomId);
+      roomOwners.delete(roomId);
+      collapsedRooms.delete(roomId);
+      clearRemoteVideos();
+    }
+    pendingInvites.set(roomId, { ...invite, dismissed: true });
+    stopLocalStream();
+    renderPendingInvites();
+    addSystemMessage(`No se pudo unirse a la llamada grupal: ${error.message}`);
+    updateCallUI();
+  }
+}
+
+function rejectRoomInvite() {
+  if (!incomingGroupInviteRoomId) return;
+  const invite = pendingInvites.get(incomingGroupInviteRoomId);
+  if (invite) invite.dismissed = true;
+  incomingGroupInviteRoomId = null;
+  renderPendingInvites();
+}
+
+function onRoomParticipantJoined(message) {
+  if (activeRoom !== message.roomId) {
+    if (
+      !collapsedRooms.has(message.roomId) ||
+      !activePeer ||
+      !roomParticipants.has(message.roomId)
+    ) {
+      return;
+    }
+    activeRoom = message.roomId;
+    collapsedRooms.delete(message.roomId);
+    callStates.set(activePeer, 'idle');
+    activePeer = null;
+  }
+  const userId = normalizeUserId(message.userId);
+  if (!userId || userId === senderId) return;
+  roomParticipants.get(activeRoom)?.add(userId);
+  try {
+    addRoomPeer(activeRoom, userId);
+  } catch (error) {
+    addSystemMessage(`No se pudo conectar con ${userId}: ${error.message}`);
+  }
+  updateVideoLayout();
+  updateCallUI();
+}
+
+function onRoomParticipantLeft(message) {
+  if (activeRoom !== message.roomId) return;
+  const roomId = activeRoom;
+  const userId = normalizeUserId(message.userId);
+  if (!userId || userId === senderId) return;
+  const participants = roomParticipants.get(roomId);
+  if (!participants) return;
+  participants.delete(userId);
+  try {
+    removeLocalTracks(userId);
+  } catch (error) {
+    logP2P(`No se pudieron quitar los tracks locales de ${userId}: ${error.message}`);
+  }
+  closePeerConnection(userId);
+  removeRemoteVideo(userId);
+  callStates.set(userId, 'idle');
+
+  if (participants.size <= 1) {
+    roomParticipants.delete(roomId);
+    roomOwners.delete(roomId);
+    collapsedRooms.delete(roomId);
+    activeRoom = null;
+    activePeer = null;
+    clearRemoteVideos();
+    stopLocalStream();
+    updateVideoLayout();
+    updateCallUI();
+    return;
+  }
+
+  if (participants.size === 2) {
+    const remainingPeer = [...participants].find((participant) => participant !== senderId);
+    collapsedRooms.add(roomId);
+    activeRoom = null;
+    activePeer = remainingPeer;
+    callStates.set(remainingPeer, 'in-call');
+    updateVideoLayout();
+    updateCallUI();
+    return;
+  }
+
+  updateVideoLayout();
+  updateCallUI();
+}
+
+function onRoomDestroyed(message) {
+  const roomId = message.roomId;
+  if (typeof roomId !== 'string') return;
+  pendingInvites.delete(roomId);
+  if (incomingGroupInviteRoomId === roomId) incomingGroupInviteRoomId = null;
+  renderPendingInvites();
+  if (collapsedRooms.has(roomId)) {
+    collapsedRooms.delete(roomId);
+    roomParticipants.delete(roomId);
+    roomOwners.delete(roomId);
+    return;
+  }
+  if (activeRoom !== roomId) return;
+
+  const participants = roomParticipants.get(roomId) ?? new Set();
+  for (const participant of participants) {
+    if (participant === senderId) continue;
+    try {
+      removeLocalTracks(participant);
+    } catch (error) {
+      logP2P(`No se pudieron limpiar los tracks de ${participant}: ${error.message}`);
+    }
+    closePeerConnection(participant);
+  }
+  roomParticipants.delete(roomId);
+  roomOwners.delete(roomId);
+  activeRoom = null;
+  activePeer = null;
+  clearRemoteVideos();
+  stopLocalStream();
+  updateVideoLayout();
+  updateCallUI();
+  addSystemMessage('La llamada grupal terminó');
+}
+
+function onRoomError(message) {
+  if (pendingRoomCreate) {
+    pendingRoomCreate.reject(new Error(message.reason || 'No se pudo crear la llamada.'));
+  }
+  const pendingJoin = message.roomId ? pendingRoomJoins.get(message.roomId) : null;
+  if (pendingJoin) {
+    pendingJoin.reject(new Error(message.reason || 'La llamada no está disponible.'));
+    pendingRoomJoins.delete(message.roomId);
+  }
+  if (message.roomId && pendingInvites.has(message.roomId)) {
+    pendingInvites.delete(message.roomId);
+    if (incomingGroupInviteRoomId === message.roomId) incomingGroupInviteRoomId = null;
+    renderPendingInvites();
+  }
+  if (message.reason === 'not-found') {
+    addSystemMessage('La llamada grupal ya no existe.');
+    if (activeRoom === message.roomId) {
+      const participants = roomParticipants.get(activeRoom) ?? new Set();
+      for (const participant of participants) {
+        if (participant === senderId) continue;
+        try {
+          removeLocalTracks(participant);
+        } catch (error) {
+          logP2P(`No se pudieron limpiar los tracks de ${participant}: ${error.message}`);
+        }
+        closePeerConnection(participant);
+      }
+      roomParticipants.delete(activeRoom);
+      roomOwners.delete(activeRoom);
+      activeRoom = null;
+      activePeer = null;
+      clearRemoteVideos();
+      stopLocalStream();
+      updateCallUI();
+    }
+  } else {
+    addSystemMessage(`No se pudo completar la acción grupal: ${message.reason || 'error'}`);
+  }
+}
+
+function onRoomBusy(message) {
+  const from = normalizeUserId(message.sender);
+  if (from) addSystemMessage(`${from} está ocupado y no puede unirse a la llamada grupal.`);
+}
+
+async function joinRoomById() {
+  const roomId = elements.joinRoomIdInput.value.trim();
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(roomId)) {
+    addSystemMessage('Introduce un ID de llamada válido.');
+    return;
+  }
+  if (isInCall() || incomingInviteFrom || !registered) {
+    addSystemMessage('Debes estar libre y conectado para unirte a otra llamada.');
+    return;
+  }
+
+  try {
+    await ensureLocalStream();
+    const pending = new Promise((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        pendingRoomJoins.delete(roomId);
+        reject(new Error('No se encontró la llamada o no se recibió respuesta.'));
+      }, 10000);
+      pendingRoomJoins.set(roomId, {
+        resolve: (message) => {
+          window.clearTimeout(timer);
+          pendingRoomJoins.delete(roomId);
+          resolve(message);
+        },
+        reject: (error) => {
+          window.clearTimeout(timer);
+          pendingRoomJoins.delete(roomId);
+          reject(error);
+        },
+      });
+    });
+    if (!sendRoomMessage('room-join', { roomId })) {
+      pendingRoomJoins.get(roomId)?.reject(new Error('No se pudo solicitar la entrada.'));
+      pendingRoomJoins.delete(roomId);
+      await pending;
+    }
+    const joined = await pending;
+    activeRoom = roomId;
+    roomOwners.set(roomId, joined.owner);
+    roomParticipants.set(roomId, new Set(joined.participants));
+    roomParticipants.get(roomId).add(senderId);
+    onRoomJoined(joined);
+    elements.joinRoomIdInput.value = '';
+    elements.addParticipantPanel.hidden = true;
+    elements.addParticipantPanel.dataset.joinMode = '';
+    updateCallUI();
+  } catch (error) {
+    stopLocalStream();
+    addSystemMessage(`No se pudo unir por ID: ${error.message}`);
+  }
 }
 
 function registerRemoteTrackHandler(target) {
@@ -945,7 +1629,7 @@ function registerRemoteTrackHandler(target) {
 
 function isBusy() {
   return (
-    activePeer !== null ||
+    isInCall() ||
     [...callStates.values()].some((state) => state === 'calling' || state === 'in-call')
   );
 }
@@ -1173,6 +1857,54 @@ function onCallBusy(message) {
 }
 
 async function hangupCall() {
+  if (activeRoom !== null) {
+    if (isHangingUp) return;
+    const roomId = activeRoom;
+    const participants = [...(roomParticipants.get(roomId) ?? [])];
+    isHangingUp = true;
+    updateCallUI();
+    try {
+      if (isSharingScreen || screenShareStopPromise) await stopScreenShare();
+      if (activeRoom !== roomId) return;
+
+      if (participants.length > 2) {
+        pendingInvites.set(roomId, {
+          from: roomOwners.get(roomId),
+          participants: participants.filter((peer) => peer !== senderId),
+          owner: roomOwners.get(roomId),
+          ts: Date.now(),
+          dismissed: true,
+        });
+      }
+      sendRoomMessage('room-leave', {
+        roomId,
+        target: roomOwners.get(roomId),
+      });
+      for (const participant of participants) {
+        if (participant === senderId) continue;
+        try {
+          removeLocalTracks(participant);
+        } catch (error) {
+          logP2P(`No se pudieron quitar los tracks locales de ${participant}: ${error.message}`);
+        }
+        closePeerConnection(participant);
+      }
+
+      roomParticipants.delete(roomId);
+      roomOwners.delete(roomId);
+      activeRoom = null;
+      activePeer = null;
+      clearRemoteVideos();
+      stopLocalStream();
+      renderPendingInvites();
+      updateVideoLayout();
+    } finally {
+      isHangingUp = false;
+      updateCallUI();
+    }
+    return;
+  }
+
   const target = activePeer;
   if (!target || callStates.get(target) !== 'in-call' || isHangingUp) return;
 
@@ -1183,6 +1915,16 @@ async function hangupCall() {
     if (activePeer !== target || callStates.get(target) !== 'in-call') return;
 
     sendCallControl('call-hangup', target);
+    for (const roomId of [...collapsedRooms]) {
+      if (!roomParticipants.get(roomId)?.has(target)) continue;
+      sendRoomMessage('room-leave', {
+        roomId,
+        target: roomOwners.get(roomId),
+      });
+      collapsedRooms.delete(roomId);
+      roomParticipants.delete(roomId);
+      roomOwners.delete(roomId);
+    }
     try {
       removeLocalTracks(target);
     } catch (error) {
@@ -1203,6 +1945,10 @@ async function hangupCall() {
 async function onCallHangup(message, { disconnected = false } = {}) {
   const from = normalizeUserId(message.sender);
   if (!from) return;
+  if (message.roomId) {
+    onRoomParticipantLeft({ roomId: message.roomId, userId: from });
+    return;
+  }
 
   const wasActivePeer = activePeer === from;
   const wasIncomingInvite = incomingInviteFrom === from;
@@ -1264,6 +2010,13 @@ function onPresence(message) {
     activePeer && !onlineTargets.has(activePeer) ? activePeer : null;
   const disconnectedIncomingPeer =
     incomingInviteFrom && !onlineTargets.has(incomingInviteFrom) ? incomingInviteFrom : null;
+  const disconnectedRoomId = activeRoom;
+  const disconnectedRoomPeers =
+    disconnectedRoomId === null
+      ? []
+      : [...(roomParticipants.get(disconnectedRoomId) ?? [])].filter(
+          (target) => target !== senderId && !onlineTargets.has(target)
+        );
   const disconnectedVideoTargets = [...remoteVideoElements.keys()].filter(
     (target) => !onlineTargets.has(target)
   );
@@ -1287,6 +2040,9 @@ function onPresence(message) {
     updateVideoLayout();
     updateCallUI();
     addSystemMessage(`${disconnectedIncomingPeer} se desconectó`);
+  }
+  for (const target of disconnectedRoomPeers) {
+    onRoomParticipantLeft({ roomId: disconnectedRoomId, userId: target });
   }
   for (const target of disconnectedVideoTargets) removeRemoteVideo(target);
 
@@ -1353,6 +2109,30 @@ function handleIncomingMessage(raw) {
     case 'call-busy':
       onCallBusy(message);
       break;
+    case 'room-created':
+      onRoomCreated(message);
+      break;
+    case 'room-joined':
+      onRoomJoined(message);
+      break;
+    case 'room-invite':
+      onRoomInvite(message);
+      break;
+    case 'room-participant-joined':
+      onRoomParticipantJoined(message);
+      break;
+    case 'room-participant-left':
+      onRoomParticipantLeft(message);
+      break;
+    case 'room-destroyed':
+      onRoomDestroyed(message);
+      break;
+    case 'room-error':
+      onRoomError(message);
+      break;
+    case 'room-busy':
+      onRoomBusy(message);
+      break;
     case 'signal-error':
       onSignalError(message);
       break;
@@ -1410,13 +2190,24 @@ function connect() {
     if (registrationRejected) return;
 
     // Sin WebSocket no hay señalización: se cierran y limpian todas las pc.
-    const hadActiveCall = activePeer !== null;
+    const hadActiveCall = isInCall();
     closeAllPeerConnections();
     callStartAttempt += 1;
     isStartingCall = false;
     if (activePeer) callStates.set(activePeer, 'idle');
     if (incomingInviteFrom) callStates.set(incomingInviteFrom, 'idle');
     activePeer = null;
+    activeRoom = null;
+    roomParticipants.clear();
+    roomOwners.clear();
+    collapsedRooms.clear();
+    for (const [roomId, pending] of pendingRoomJoins) {
+      pending.reject(new Error('Se perdió la conexión de señalización.'));
+      pendingRoomJoins.delete(roomId);
+    }
+    if (pendingRoomCreate) {
+      pendingRoomCreate.reject(new Error('Se perdió la conexión de señalización.'));
+    }
     incomingInviteFrom = null;
     isAcceptingCall = false;
     clearRemoteVideos();
@@ -1516,7 +2307,7 @@ elements.startCallButton.addEventListener('click', async () => {
     return;
   }
   if (targets.length > 1) {
-    addSystemMessage('Para llamada 1 a 1 selecciona un solo destinatario.');
+    await createGroupCall(targets);
     return;
   }
 
@@ -1524,6 +2315,29 @@ elements.startCallButton.addEventListener('click', async () => {
 });
 
 elements.hangupButton.addEventListener('click', hangupCall);
+elements.addParticipantButton.addEventListener('click', () => {
+  elements.addParticipantPanel.dataset.joinMode = '';
+  elements.addParticipantPanel.hidden = !elements.addParticipantPanel.hidden;
+  updateCallUI();
+});
+elements.joinRoomByIdButton.addEventListener('click', () => {
+  elements.addParticipantPanel.dataset.joinMode = 'true';
+  elements.addParticipantPanel.hidden = !elements.addParticipantPanel.hidden;
+  updateCallUI();
+});
+elements.closeAddParticipantButton.addEventListener('click', () => {
+  elements.addParticipantPanel.hidden = true;
+  elements.addParticipantPanel.dataset.joinMode = '';
+});
+elements.copyRoomIdButton.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(elements.roomIdValue.value);
+    addSystemMessage('ID de llamada copiado.');
+  } catch (error) {
+    addSystemMessage(`No se pudo copiar el ID de llamada: ${error.message}`);
+  }
+});
+elements.joinRoomButton.addEventListener('click', joinRoomById);
 elements.toggleScreenButton.addEventListener('click', () => {
   const action = isSharingScreen ? stopScreenShare() : startScreenShare();
   action.catch((error) => {
@@ -1532,6 +2346,13 @@ elements.toggleScreenButton.addEventListener('click', () => {
 });
 elements.acceptCallButton.addEventListener('click', acceptCall);
 elements.rejectCallButton.addEventListener('click', rejectCall);
+elements.acceptGroupCallButton.addEventListener('click', () => {
+  if (!incomingGroupInviteRoomId) return;
+  acceptRoomInvite(incomingGroupInviteRoomId).catch((error) => {
+    addSystemMessage(`No se pudo unirse a la llamada grupal: ${error.message}`);
+  });
+});
+elements.rejectGroupCallButton.addEventListener('click', rejectRoomInvite);
 elements.attachFileButton.addEventListener('click', () => elements.fileInput.click());
 elements.fileInput.addEventListener('change', () => addSelectedFiles([...elements.fileInput.files]));
 elements.input.addEventListener('input', updateComposerControls);
@@ -1632,19 +2453,36 @@ elements.clearHistory.addEventListener('click', clearHistory);
 window.addEventListener('beforeunload', () => {
   isUnloading = true;
   window.clearTimeout(reconnectTimer);
-  if (activePeer) sendCallControl('call-hangup', activePeer);
+  if (activeRoom) {
+    sendRoomMessage('room-leave', {
+      roomId: activeRoom,
+      target: roomOwners.get(activeRoom),
+    });
+  } else if (activePeer) {
+    sendCallControl('call-hangup', activePeer);
+    for (const roomId of collapsedRooms) {
+      if (!roomParticipants.get(roomId)?.has(activePeer)) continue;
+      sendRoomMessage('room-leave', {
+        roomId,
+        target: roomOwners.get(roomId),
+      });
+    }
+  }
   const streamToStop = screenStream;
   screenStream = null;
   cameraTrackBackup = null;
   isSharingScreen = false;
   if (streamToStop) Media.stopStream(streamToStop);
-  if (activePeer) {
+  const peersToClean = activeRoom
+    ? [...(roomParticipants.get(activeRoom) ?? [])].filter((peer) => peer !== senderId)
+    : activePeer
+      ? [activePeer]
+      : [];
+  for (const peer of peersToClean) {
     try {
-      removeLocalTracks(activePeer);
+      removeLocalTracks(peer);
     } catch (error) {
-      logP2P(
-        `No se pudieron quitar los tracks locales de ${activePeer} al cerrar: ${error.message}`
-      );
+      logP2P(`No se pudieron quitar los tracks locales de ${peer} al cerrar: ${error.message}`);
     }
   }
   if (localStream) Media.stopStream(localStream);
