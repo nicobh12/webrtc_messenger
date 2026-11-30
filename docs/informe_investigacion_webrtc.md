@@ -26,7 +26,7 @@ La contenerización no emula hardware ni ejecuta múltiples kernels: comparte el
 
 La arquitectura de Docker se compone de:
 
-- **Docker Engine:** software cliente-servidor para crear y administrar contenedores; consta del demonio `dockerd`, una API REST y la CLI [5].
+- **Docker Engine:** software cliente-servidor para crear y administrar contenedores; consta del proceso en segundo plano `dockerd`, una API REST y la CLI [5].
 - **Imágenes:** plantillas de solo lectura en capas superpuestas inmutables (Overlay2); cada instrucción del `Dockerfile` crea una capa [4].
 - **Contenedores:** instancias ejecutables de una imagen, con una capa de lectura/escritura añadida al arrancar.
 - **Dockerfile:** archivo secuencial para construir imágenes reproducibles. Directivas: `FROM` (imagen base), `WORKDIR` (directorio de trabajo), `COPY`/`ADD` (transferencia de archivos), `RUN` (comandos de build), `EXPOSE` (puertos de escucha) y `CMD`/`ENTRYPOINT` (proceso principal) [4].
@@ -147,17 +147,17 @@ WebSocket (RFC 6455) es un protocolo de capa de aplicación que proporciona cana
 | Protocolo / Técnica          | Modelo de Dirección                  | Transporte Subyacente | Persistencia de Conexión       | Overhead por Mensaje             | Complejidad de Implementación | Casos de Uso Ideales                             |
 | :---------------------------- | :------------------------------------ | :--------------------- | :------------------------------ | :-------------------------------- | :----------------------------- | :------------------------------------------------ |
 | **HTTP Tradicional**         | Unidireccional (Request-Response)    | TCP                   | Transitoria / Reutilizable     | Muy Alto (Encabezados completos) | Muy Baja                      | Páginas, REST APIs, formularios [15]           |
-| **HTTP Long Polling**        | Simula Bidireccional                 | TCP                   | Múltiples Peticiones continuas | Alto (Re-envío de headers)       | Media                         | Sistemas legados sin WebSocket [17]            |
-| **Server-Sent Events (SSE)** | Unidireccional (Server -&gt; Client) | HTTP / TCP            | Conexión Única larga           | Bajo (`text/event-stream`)       | Baja                          | Dashboards, feeds, alertas [17]                |
+| **HTTP Long Polling**        | Simula Bidireccional                 | TCP                   | Múltiples Peticiones continuas | Alto (Re-envío de headers)       | Media                         | Sistemas legados sin WebSocket [15]            |
+| **Server-Sent Events (SSE)** | Unidireccional (Server -&gt; Client) | HTTP / TCP            | Conexión Única larga           | Bajo (`text/event-stream`)       | Baja                          | Dashboards, feeds, alertas [15]                |
 | **WebSocket (RFC 6455)**     | Full-Duplex (Bidireccional)          | TCP (80/443)          | Persistente Única              | Mínimo (2-10 bytes framing)      | Media                         | Chat en tiempo real, señalización, juegos [15] |
-| **MQTT**                     | Full-Duplex (Pub/Sub)                | TCP                   | Persistente                    | Muy Bajo                         | Alta en Web (proxy WS)        | IoT, redes restringidas [16]                   |
-| **WebTransport**             | Full-Duplex Multiplexado             | HTTP/3 (UDP/QUIC)     | Persistente Multiplexada       | Muy Bajo                         | Alta (Experimental)           | Aplicaciones de ultra baja latencia [16]       |
+| **MQTT**                     | Full-Duplex (Pub/Sub)                | TCP                   | Persistente                    | Muy Bajo                         | Alta en Web (proxy WS)        | IoT, redes restringidas [15]                   |
+| **WebTransport**             | Full-Duplex Multiplexado             | HTTP/3 (UDP/QUIC)     | Persistente Multiplexada       | Muy Bajo                         | Alta (Experimental)           | Aplicaciones de ultra baja latencia [15]       |
 
 
 Justificación frente a alternativas:
 
 - **Frente a Polling/Long Polling:** el polling introduce latencia y consume recursos del servidor reenviando encabezados; WebSocket mantiene un solo socket con framing de pocos bytes [14].
-- **Frente a SSE:** SSE es unidireccional (servidor -&gt; cliente); la señalización exige tráfico ascendente (ofers SDP, candidatos ICE), lo que obligaría a conexiones POST adicionales frente al canal bidireccional nativo de WebSocket [16].
+- **Frente a SSE:** SSE es unidireccional (servidor -&gt; cliente); la señalización exige tráfico ascendente (ofers SDP, candidatos ICE), lo que obligaría a conexiones POST adicionales frente al canal bidireccional nativo de WebSocket [15].
 
 #### 3.4. Diseño del Formato de Mensajes de Señalización
 
@@ -206,15 +206,15 @@ Candidato ICE (Trickle ICE):
 
 #### 4.1. APIs Multimedia en el Navegador: `MediaDevices` y `getUserMedia()`
 
-La captura de audio y video local está estandarizada por la especificación W3C **Media Capture and Streams API** [18]; la puerta de entrada al hardware de medios es la interfaz `navigator.mediaDevices` [18].
+La captura de audio y video local está estandarizada por la especificación W3C **Media Capture and Streams API** [16]; la puerta de entrada al hardware de medios es la interfaz `navigator.mediaDevices` [16].
 
 #### 4.2. Modelo de Permisos y Restricciones de Seguridad: Contexto Seguro
 
-El acceso a cámara y micrófono implica riesgos de privacidad, por lo que los navegadores imponen políticas estrictas [18]:
+El acceso a cámara y micrófono implica riesgos de privacidad, por lo que los navegadores imponen políticas estrictas [16]:
 
-1. **Contexto seguro:** `navigator.mediaDevices` **solo está definido en un contexto seguro** [18]: HTTPS con certificado TLS válido, origen `localhost`/`127.0.0.1` o esquema `file://`. *Implicación crítica:* si la app se despliega en una IP privada sin HTTPS, `navigator.mediaDevices` será `undefined` y la captura quedará bloqueada [18].
-2. **Consentimiento explícito:** `getUserMedia()` despliega la ventana de permisos nativa; si el usuario deniega, la promesa se rechaza con `NotAllowedError` [18].
-3. **Permissions Policy:** en iFrames o dominios específicos se requiere habilitar mediante encabezados como `Permissions-Policy: camera=(self), microphone=(self)` [18].
+1. **Contexto seguro:** `navigator.mediaDevices` **solo está definido en un contexto seguro** [16]: HTTPS con certificado TLS válido, origen `localhost`/`127.0.0.1` o esquema `file://`. *Implicación crítica:* si la app se despliega en una IP privada sin HTTPS, `navigator.mediaDevices` será `undefined` y la captura quedará bloqueada [16].
+2. **Consentimiento explícito:** `getUserMedia()` despliega la ventana de permisos nativa; si el usuario deniega, la promesa se rechaza con `NotAllowedError` [16].
+3. **Permissions Policy:** en iFrames o dominios específicos se requiere habilitar mediante encabezados como `Permissions-Policy: camera=(self), microphone=(self)` [16].
 
 #### 4.3. Captura Multimedia en Entornos Virtualizados y Contenedores Docker
 
@@ -267,7 +267,7 @@ El consumo depende de resolución, FPS y complejidad del movimiento de la escena
 Al crear el canal, el objeto `RTCDataChannelInit` permite configurar las garantías de transporte [8]:
 
 1. **Fiable y ordenado (por defecto):** `{ ordered: true }` sin límites. Equivale a TCP: entrega completa, en orden y con retransmisiones automáticas. Caso de uso: transferencia de archivos, chat de texto, comandos de control [13].
-2. **No fiable / parcialmente fiable:** `{ ordered: false, maxRetransmits: 0 }` (un solo intento de envío) o `{ maxPacketLifeTime: 500 }` (retransmite solo dentro de una ventana de 500 ms). *Regla:* especificar `maxRetransmits` y `maxPacketLifeTime` simultáneamente es un `TypeError` [8]. Caso de uso: telemetría de juegos, posiciones de cursor, datos sensoriales donde la frescura supera a la fiabilidad [16].
+2. **No fiable / parcialmente fiable:** `{ ordered: false, maxRetransmits: 0 }` (un solo intento de envío) o `{ maxPacketLifeTime: 500 }` (retransmite solo dentro de una ventana de 500 ms). *Regla:* especificar `maxRetransmits` y `maxPacketLifeTime` simultáneamente es un `TypeError` [8]. Caso de uso: telemetría de juegos, posiciones de cursor, datos sensoriales donde la frescura supera a la fiabilidad [15].
 
 #### 5.3. Creación y Negociación de Canales de Datos
 
@@ -300,7 +300,7 @@ Aunque los medios viajan P2P, el servidor de señalización debe gestionar conex
 
 #### 6.2. Arquitectura de la Interfaz Cliente: HTML5/JavaScript Vanilla vs. Frameworks SPA
 
-El cliente debe gestionar en paralelo el renderizado, las APIs nativas (`MediaDevices`, `RTCPeerConnection`, `RTCDataChannel`) y la manipulación del DOM ante eventos de red [18], [8].
+El cliente debe gestionar en paralelo el renderizado, las APIs nativas (`MediaDevices`, `RTCPeerConnection`, `RTCDataChannel`) y la manipulación del DOM ante eventos de red [16], [8].
 
 **1. Vanilla JS + HTML5/CSS3:** sin frameworks ni build tools (Webpack, Vite, Babel); el código se ejecuta directamente en el navegador [4]. Ventajas: (a) cero dependencias ni transpilación [4]; (b) control directo del DOM y los streams mediante `videoElement.srcObject = mediaStream`, evitando problemas de sincronización de estado y re-renderizados de frameworks con Virtual DOM [10]; (c) bundle mínimo (unos pocos KB en `index.html`, `style.css`, `app.js`).
 
@@ -346,7 +346,7 @@ Componentes del servidor:
 
 Componentes del cliente:
 
-- `MediaManager`: encapsula `navigator.mediaDevices` y `getUserMedia()` [18].
+- `MediaManager`: encapsula `navigator.mediaDevices` y `getUserMedia()` [16].
 - `SignalingClient`: conexión WebSocket y envío/recepción JSON de ofertas, respuestas y candidatos [4].
 - `PeerConnectionManager`: gestiona `RTCPeerConnection`: negociación SDP, `addTrack`, recolección de candidatos ICE y estado de conexión [9].
 - `DataChannelManager`: crea y manipula el `RTCDataChannel` para chat en modo fiable y ordenado [13].
@@ -460,7 +460,7 @@ end
 
 ##### 1. Secuencia: Inicio de Videollamada (Señalización, Offer, Answer y Trickle ICE)
 
-1. **Captura:** A invoca `getUserMedia()` y asocia las pistas con `addTrack()` [18].
+1. **Captura:** A invoca `getUserMedia()` y asocia las pistas con `addTrack()` [16].
 2. **Oferta:** A ejecuta `createOffer()` y `setLocalDescription(offer)`; estado `have-local-offer` [8].
 3. **Envío:** A envía `type: offer` por WebSocket al Servidor A, que lo retransmite al Servidor B y este al Cliente B [4].
 4. **Respuesta en B:** B aplica `setRemoteDescription(offer)` (`have-remote-offer`), genera `createAnswer()` y aplica `setLocalDescription(answer)` (`stable`) [8].
@@ -596,7 +596,7 @@ end note
 
 #### 7.5. Análisis de Riesgos de Ingeniería y Estrategias de Mitigación
 
-1. **Bloqueo de cámara/micrófono por falta de contexto seguro.** *Diagnóstico:* abrir la interfaz por IP privada (ej. `http://192.168.1.100:3001`) desactiva `navigator.mediaDevices` al no ser HTTPS ni `localhost` [18]. *Mitigación:* usar `http://localhost:3001` y `http://localhost:3002`, o certificados TLS autofirmados para acceso HTTPS.
+1. **Bloqueo de cámara/micrófono por falta de contexto seguro.** *Diagnóstico:* abrir la interfaz por IP privada (ej. `http://192.168.1.100:3001`) desactiva `navigator.mediaDevices` al no ser HTTPS ni `localhost` [16]. *Mitigación:* usar `http://localhost:3001` y `http://localhost:3002`, o certificados TLS autofirmados para acceso HTTPS.
 2. **Desbordamiento de RAM por transferencia descontrolada de archivos.** *Diagnóstico:* enviar 20 MB en un bucle síncrono sin verificar la cola satura la memoria y colapsa la pestaña [13]. *Mitigación:* chunks de 16 KB y control de flujo con `bufferedAmountLowThreshold` y `onbufferedamountlow` [13].
 3. **Fallo de descubrimiento P2P por aislamiento de red Docker.** *Diagnóstico:* el NAT interno de las redes bridge puede impedir descubrir candidatos host válidos desde fuera de la red virtual [6]. *Mitigación:* configurar un servidor STUN público (`stun:stun.l.google.com:19302`) en la `RTCConfiguration` para obtener candidatos srflx [9].
 
@@ -606,25 +606,25 @@ end note
 
 #### 8.1. Evaluación Comparativa de Topologías Multi-usuario: Mesh, SFU y MCU
 
-Escalar WebRTC de llamadas 1-a-1 a salas grupales (4+ participantes) exige elegir una topología de medios [19], [20]:
+Escalar WebRTC de llamadas 1-a-1 a salas grupales (4+ participantes) exige elegir una topología de medios [17], [19]:
 
-**1. Mesh (malla P2P full-mesh):** sin servidor de medios [19]; cada participante mantiene una `RTCPeerConnection` directa con cada otro miembro [4]. Para \(N\) participantes: \(C = \frac{N(N-1)}{2}\) conexiones totales (\(C=6\) para \(N=4\)), \(N-1\) flujos de subida por cliente y \(N-1\) de bajada. *Ventajas:* cero infraestructura de medios (solo señalización y STUN/TURN) [19] y cifrado extremo a extremo con latencia P2P mínima [20]. *Limitaciones:* el uplink crece \(O(N-1)\) por usuario y \(O(N^2)\) global [20] (para \(N=4\) en HD a 2 Mbps por flujo, 6 Mbps de subida, inaceptable en conexiones residenciales); cada cliente ejecuta \(N-1\) codificaciones paralelas con degradación de FPS y calentamiento [19]. Viabilidad: salas de 2 a 4 participantes [4].
+**1. Mesh (malla P2P full-mesh):** sin servidor de medios [17]; cada participante mantiene una `RTCPeerConnection` directa con cada otro miembro [4]. Para \(N\) participantes: \(C = \frac{N(N-1)}{2}\) conexiones totales (\(C=6\) para \(N=4\)), \(N-1\) flujos de subida por cliente y \(N-1\) de bajada. *Ventajas:* cero infraestructura de medios (solo señalización y STUN/TURN) [17] y cifrado extremo a extremo con latencia P2P mínima [19]. *Limitaciones:* el uplink crece \(O(N-1)\) por usuario y \(O(N^2)\) global [19] (para \(N=4\) en HD a 2 Mbps por flujo, 6 Mbps de subida, inaceptable en conexiones residenciales); cada cliente ejecuta \(N-1\) codificaciones paralelas con degradación de FPS y calentamiento [17]. Viabilidad: salas de 2 a 4 participantes [4].
 
-**2. SFU (Selective Forwarding Unit):** servidor de medios centralizado que recibe cada flujo una única vez y, sin decodificar ni mezclar, reenvía las pistas según los encabezados RTP [19], [20]. Para \(N=4\): 1 flujo de subida por cliente (\(O(1)\)) y \(N-1\) flujos de bajada. *Ventajas:* escabilidad a decenas o cientos de usuarios [19]; soporte de simulcast (el cliente envía capas 720p/360p/180p y el SFU entrega la capa adecuada a cada receptor) [19]; bajo consumo de CPU en el servidor. *Limitación:* requiere desplegar y escalar servidores de medios (mediasoup, Janus, LiveKit) [19], [4].
+**2. SFU (Selective Forwarding Unit):** servidor de medios centralizado que recibe cada flujo una única vez y, sin decodificar ni mezclar, reenvía las pistas según los encabezados RTP [17], [19]. Para \(N=4\): 1 flujo de subida por cliente (\(O(1)\)) y \(N-1\) flujos de bajada. *Ventajas:* escabilidad a decenas o cientos de usuarios [17]; soporte de simulcast (el cliente envía capas 720p/360p/180p y el SFU entrega la capa adecuada a cada receptor) [17]; bajo consumo de CPU en el servidor. *Limitación:* requiere desplegar y escalar servidores de medios (mediasoup, Janus, LiveKit) [17], [4].
 
-**3. MCU (Multipoint Control Unit):** centraliza el procesamiento: decodifica todos los flujos, compone una única imagen mixta y recodifica un solo flujo para todos [19], [20]. Para \(N=4\): 1 flujo de subida y 1 flujo mixto de bajada por cliente (\(O(1)\)). *Ventaja:* requisitos mínimos en el cliente, ideal para dispositivos antiguos o ancho de banda muy limitado [19]. *Limitaciones:* consumo masivo de CPU/GPU en servidor por transcodificación en tiempo real y latencia adicional por el ciclo decodificar-componer-recodificar [19].
+**3. MCU (Multipoint Control Unit):** centraliza el procesamiento: decodifica todos los flujos, compone una única imagen mixta y recodifica un solo flujo para todos [17], [19]. Para \(N=4\): 1 flujo de subida y 1 flujo mixto de bajada por cliente (\(O(1)\)). *Ventaja:* requisitos mínimos en el cliente, ideal para dispositivos antiguos o ancho de banda muy limitado [17]. *Limitaciones:* consumo masivo de CPU/GPU en servidor por transcodificación en tiempo real y latencia adicional por el ciclo decodificar-componer-recodificar [17].
 
 ##### Matriz Comparativa de Arquitecturas Multipartes
 
 
 | Criterio                        | Malla entre Pares (Mesh P2P)              | SFU (Selective Forwarding Unit)           | MCU (Multipoint Control Unit)               |
 | :------------------------------- | :----------------------------------------- | :----------------------------------------- | :------------------------------------------- |
-| **Flujos Subida (**\(N=4\)**)** | 3 flujos por cliente (\(O(N-1)\)) [4]   | 1 flujo por cliente (\(O(1)\)) [19]     | 1 flujo por cliente (\(O(1)\)) [19]       |
-| **Flujos Bajada (**\(N=4\)**)** | 3 flujos por cliente (\(O(N-1)\)) [4]   | 3 flujos por cliente (\(O(N-1)\)) [19]  | 1 flujo mixto por cliente (\(O(1)\)) [19] |
-| **Consumo CPU Cliente**         | Muy Alto (Múltiples codificadores) [19] | Medio (1 codificador + N decodificadores) | Mínimo (1 codificador + 1 decodificador)    |
-| **Consumo CPU Servidor**        | Nulo (Solo señalización) [20]           | Bajo (Solo enrutamiento RTP)              | Muy Alto (Decodificación/Mezcla)            |
-| **Latencia End-to-End**         | Mínima (Directa P2P) [20]               | Muy Baja (Relay directo RTP) [19]       | Media-Alta (Overhead de transcodificación)  |
-| **Infraestructura Requerida**   | Ninguna (Servidor web básico) [20]      | Servidor de Medios (mediasoup/Janus)      | Servidor de Procesamiento Gráfico / GPU     |
+| **Flujos Subida (**\(N=4\)**)** | 3 flujos por cliente (\(O(N-1)\)) [4]   | 1 flujo por cliente (\(O(1)\)) [17]     | 1 flujo por cliente (\(O(1)\)) [17]       |
+| **Flujos Bajada (**\(N=4\)**)** | 3 flujos por cliente (\(O(N-1)\)) [4]   | 3 flujos por cliente (\(O(N-1)\)) [17]  | 1 flujo mixto por cliente (\(O(1)\)) [17] |
+| **Consumo CPU Cliente**         | Muy Alto (Múltiples codificadores) [17] | Medio (1 codificador + N decodificadores) | Mínimo (1 codificador + 1 decodificador)    |
+| **Consumo CPU Servidor**        | Nulo (Solo señalización) [19]           | Bajo (Solo enrutamiento RTP)              | Muy Alto (Decodificación/Mezcla)            |
+| **Latencia End-to-End**         | Mínima (Directa P2P) [19]               | Muy Baja (Relay directo RTP) [17]       | Media-Alta (Overhead de transcodificación)  |
+| **Infraestructura Requerida**   | Ninguna (Servidor web básico) [19]      | Servidor de Medios (mediasoup/Janus)      | Servidor de Procesamiento Gráfico / GPU     |
 
 
 #### 8.2. Integración de Servidores de Medios SFU en Entornos Virtualizados Docker
@@ -658,23 +658,23 @@ El servidor inspecciona `"target"` y retransmite puntualmente al WebSocket corre
 
 #### 8.4. Renegociación de Sesión, Conflicto de Colisión ("Glare") y el Patrón Perfect Negotiation
 
-**El problema de la renegociación:** durante una llamada activa cambian las condiciones: encender la cámara, añadir una pista de pantalla o cambiar códec [21]. La API dispara `onnegotiationneeded`, indicando que debe generarse una nueva oferta SDP [8].
+**El problema de la renegociación:** durante una llamada activa cambian las condiciones: encender la cámara, añadir una pista de pantalla o cambiar códec [18]. La API dispara `onnegotiationneeded`, indicando que debe generarse una nueva oferta SDP [8].
 
-**El fenómeno "Glare":** en arquitectura P2P simétrica ambos extremos pueden renegociar a la vez; si A y B envían ofertas simultáneas: (1) ambos invocan `createOffer()` y `setLocalDescription(offer)`; (2) ambos pasan a `have-local-offer` [21]; (3) al llegar la oferta remota, `setRemoteDescription(offer)` en estado `have-local-offer` es una operación inválida que genera error o deadlock de señalización [8].
+**El fenómeno "Glare":** en arquitectura P2P simétrica ambos extremos pueden renegociar a la vez; si A y B envían ofertas simultáneas: (1) ambos invocan `createOffer()` y `setLocalDescription(offer)`; (2) ambos pasan a `have-local-offer` [18]; (3) al llegar la oferta remota, `setRemoteDescription(offer)` en estado `have-local-offer` es una operación inválida que genera error o deadlock de señalización [8].
 
-**La solución: patrón "Perfect Negotiation"** estandarizado por el W3C para resolver el Glare sin carreras de tiempo [8], [21], con tres principios:
+**La solución: patrón "Perfect Negotiation"** estandarizado por el W3C para resolver el Glare sin carreras de tiempo [8], [18], con tres principios:
 
-- **A. Roles polite/impolite:** al conectar se asigna un rol booleano (ej. quien inició la sala: `polite = false`; quien se unió: `polite = true`) [21]. El par *polite* es deferente: ante colisión descarta su oferta y acepta la remota [8]; el *impolite* es dominante: ignora la oferta entrante y exige que el otro procese la suya [8].
-- **B. Rollback:** cuando el par polite detecta colisión (`offerCollision = description.type === "offer" && (!readyForOffer)`), `setRemoteDescription(offer)` ejecuta un **rollback** interno que restaura la conexión de `have-local-offer` a `stable`, descartando la descripción local [21], [8]; luego aplica la oferta remota (`have-remote-offer`), responde con `createAnswer()` y, al volver a `stable`, `onnegotiationneeded` se dispara de nuevo para transmitir su cambio pendiente [8], [21].
+- **A. Roles polite/impolite:** al conectar se asigna un rol booleano (ej. quien inició la sala: `polite = false`; quien se unió: `polite = true`) [18]. El par *polite* es deferente: ante colisión descarta su oferta y acepta la remota [8]; el *impolite* es dominante: ignora la oferta entrante y exige que el otro procese la suya [8].
+- **B. Rollback:** cuando el par polite detecta colisión (`offerCollision = description.type === "offer" && (!readyForOffer)`), `setRemoteDescription(offer)` ejecuta un **rollback** interno que restaura la conexión de `have-local-offer` a `stable`, descartando la descripción local [18], [8]; luego aplica la oferta remota (`have-remote-offer`), responde con `createAnswer()` y, al volver a `stable`, `onnegotiationneeded` se dispara de nuevo para transmitir su cambio pendiente [8], [18].
 - **C. Ignorar ofertas (par impolite):** el impolite marca `ignoreOffer = !polite && offerCollision` [8]; ante colisión retorna sin aplicar `setRemoteDescription` y descarta los candidatos ICE de la oferta ignorada para prevenir errores en el motor ICE [8].
 
 #### 8.5. Captura y Transmisión de Pantalla: `getDisplayMedia()` frente a `getUserMedia()`
 
-La captura de pantalla está estandarizada por la especificación W3C **Screen Capture API** [22] y se invoca con `navigator.mediaDevices.getDisplayMedia(constraints)` [4]. El navegador despliega una interfaz nativa para elegir la superficie a compartir: pantalla completa, ventana de aplicación o pestaña del navegador.
+La captura de pantalla está estandarizada por la especificación W3C **Screen Capture API** [19] y se invoca con `navigator.mediaDevices.getDisplayMedia(constraints)` [4]. El navegador despliega una interfaz nativa para elegir la superficie a compartir: pantalla completa, ventana de aplicación o pestaña del navegador.
 
 Diferencias estructurales frente a `getUserMedia()` [4]:
 
-- **Origen de la fuente:** `getUserMedia()` accede a dispositivos físicos de hardware (cámara, micrófono) [18]; `getDisplayMedia()` accede a superficies de visualización virtuales generadas por software desde el gestor de ventanas del SO [22].
+- **Origen de la fuente:** `getUserMedia()` accede a dispositivos físicos de hardware (cámara, micrófono) [16]; `getDisplayMedia()` accede a superficies de visualización virtuales generadas por software desde el gestor de ventanas del SO [19].
 - **Gesto de usuario obligatorio:** `getDisplayMedia()` **exige User Activation** (ej. clic en un botón); invocarla programáticamente lanza `InvalidStateError` [4].
 - **Finalización de la pista:** la pista incluye un control nativo del SO ("Dejar de compartir"); al pulsarlo, la `MediaStreamTrack` dispara `onended` [4], evento que la aplicación debe escuchar para limpiar la UI y restaurar la videollamada.
 
@@ -682,7 +682,7 @@ Diferencias estructurales frente a `getUserMedia()` [4]:
 
 **Estrategia A: sustitución con `RTCRtpSender.replaceTrack(withTrack)`.** No cambia el número de transceptores ni de pistas acordadas: se obtiene el `RTCRtpSender` de la pista de cámara y se invoca `sender.replaceTrack(screenTrack)`, conmutando la fuente en la capa del emisor RTP de forma transparente [8]. *Ventajas:* **cero renegociación SDP** (sin nueva oferta/respuesta) y ancho de banda constante (un solo flujo de video) [8], [4]. *Inconveniente:* exclusión mutua: la cámara deja de transmitirse en el receptor mientras se comparte pantalla [4].
 
-**Estrategia B: adición con `RTCPeerConnection.addTrack(screenTrack, stream)`.** La pista de pantalla se añade como segunda pista de video independiente, creando un nuevo `RTCRtpTransceiver` y activando inmediatamente `negotiationneeded` [8], [4]. *Ventaja:* transmisión simultánea (picture-in-picture): el receptor muestra cámara y pantalla en dos elementos `<video>` separados [4]. *Inconvenientes:* renegociación SDP obligatoria (nueva oferta/respuesta por señalización [4]), con riesgo de Glare si no se gestiona con Perfect Negotiation [21], y duplicación del ancho de banda de subida de video [4].
+**Estrategia B: adición con `RTCPeerConnection.addTrack(screenTrack, stream)`.** La pista de pantalla se añade como segunda pista de video independiente, creando un nuevo `RTCRtpTransceiver` y activando inmediatamente `negotiationneeded` [8], [4]. *Ventaja:* transmisión simultánea (picture-in-picture): el receptor muestra cámara y pantalla en dos elementos `<video>` separados [4]. *Inconvenientes:* renegociación SDP obligatoria (nueva oferta/respuesta por señalización [4]), con riesgo de Glare si no se gestiona con Perfect Negotiation [18], y duplicación del ancho de banda de subida de video [4].
 
 ##### Cuadro Comparativo de Estrategias para Compartir Pantalla
 
@@ -692,7 +692,7 @@ Diferencias estructurales frente a `getUserMedia()` [4]:
 | **Renegociación SDP**         | **No requiere renegociación** (Sin Offer/Answer) [8] | **Requiere renegociación obligatoria** (Offer/Answer) [4] |
 | **Visualización Simultánea**  | No (Cámara y Pantalla son mutuamente exclusivas) [4] | Sí (Permite ver Cámara + Pantalla a la vez) [4]           |
 | **Consumo de Ancho de Banda** | Sostenido (1 solo flujo de video) [4]                | Duplicado (2 flujos simultáneos) [4]                      |
-| **Riesgo de Glare**           | Nulo                                                   | Alto (si coincide con otra renegociación) [21]            |
+| **Riesgo de Glare**           | Nulo                                                   | Alto (si coincide con otra renegociación) [18]            |
 | **Complejidad de Código**     | Muy Baja                                               | Media-Alta (Exige gestionar renegociación)                  |
 
 
@@ -737,14 +737,14 @@ NAT mapea múltiples IP privadas a una IP pública [9]; oculta las IP reales y b
 - **¿Qué es WebSocket y en qué se diferencia de HTTP con peticiones periódicas?**  
 Protocolo (RFC 6455) full-duplex y persistente sobre TCP [14]; elimina el overhead de peticiones/respuestas continuas y permite al servidor enviar datos al cliente instantáneamente [15].
 - **¿Qué alternativas existen para la señalización? Comparen al menos dos.**  
-SSE: flujo unidireccional servidor-cliente sobre HTTP; requiere HTTP POST separado para el tráfico ascendente [17]. MQTT: pub/sub muy liviano, ideal para IoT, pero requiere brokers y proxies en el navegador [17].
+SSE: flujo unidireccional servidor-cliente sobre HTTP; requiere HTTP POST separado para el tráfico ascendente [15]. MQTT: pub/sub muy liviano, ideal para IoT, pero requiere brokers y proxies en el navegador [15].
 - **¿Qué formato tendrán sus mensajes de señalización?**  
 JSON estructurado con `type` ("offer", "answer", "candidate"), `sender`, `target` y `payload` (objeto SDP o candidato ICE) [10].
 
 ### Bloque D. Medios: audio y video
 
 - **¿Cómo accede un navegador a la cámara y al micrófono? ¿Qué permisos y restricciones aplican?**  
-Vía `navigator.mediaDevices.getUserMedia(constraints)` [18]; exige contexto seguro (HTTPS, localhost o `file://`) y consentimiento explícito del usuario [18].
+Vía `navigator.mediaDevices.getUserMedia(constraints)` [16]; exige contexto seguro (HTTPS, localhost o `file://`) y consentimiento explícito del usuario [16].
 - **¿Por qué un contenedor no accede a la cámara del anfitrión? ¿Qué cambia en una MV? ¿Dónde ocurre la captura?**  
 El contenedor está aislado del hardware del host [4]; una MV requeriría passthrough de USB si el navegador estuviera dentro de ella [4]. En nuestra arquitectura, la captura ocurre en el navegador del usuario en el host físico [10].
 - **¿Qué es un códec? ¿Qué códecs negocian los navegadores? Comparen al menos tres.**  
@@ -788,15 +788,13 @@ Bloqueo por Secure Contexts (HTTPS/localhost), desbordamiento de búfer en trans
 ### Bloque H. Preguntas a investigar para el RETO
 
 - **¿Qué diferencias hay entre malla, SFU y MCU? ¿Cuántas conexiones y flujos de subida con 4 participantes?**  
-Malla: 6 conexiones P2P totales y 3 flujos de subida por cliente (\(O(N-1)\) por usuario, \(O(N^2)\) global); sin servidor de medios pero satura CPU y uplink del cliente. SFU: 4 conexiones cliente-SFU, 1 flujo de subida por cliente y 3 de bajada reenviados (\(O(1)\) subida); escala eficientemente con baja CPU de servidor. MCU: 4 conexiones cliente-MCU, 1 flujo de subida y 1 flujo mixto de bajada (\(O(1)\)), a costa de alto cómputo en servidor por transcodificación [19], [20].
-- **Si eligen SFU, ¿qué servidor usarán y cómo se integra?**  
-`mediasoup` o `Janus`, como servicio Docker dedicado en `webrtc_net`, conectado a la señalización por IPC/sockets y exponiendo un rango UDP para RTP [19], [20].
+Malla: 6 conexiones P2P totales y 3 flujos de subida por cliente (\(O(N-1)\) por usuario, \(O(N^2)\) global); sin servidor de medios pero satura CPU y uplink del cliente. SFU: 4 conexiones cliente-SFU, 1 flujo de subida por cliente y 3 de bajada reenviados (\(O(1)\) subida); escala eficientemente con baja CPU de servidor. MCU: 4 conexiones cliente-MCU, 1 flujo de subida y 1 flujo mixto de bajada (\(O(1)\)), a costa de alto cómputo en servidor por transcodificación [17], [19].
 - **¿Cómo diseñarán las salas y los mensajes dirigidos?**  
 Mapa en memoria (`roomsMap`) en el servidor; los mensajes incluyen `sender` y `target`, permitiendo el enrutamiento puntual de ofertas, respuestas y candidatos entre pares de la malla [4].
 - **¿Qué es la renegociación y el "glare"? ¿Cómo lo resuelve "perfect negotiation"?**  
-La renegociación actualiza parámetros SDP al añadir/quitar pistas [8]; el Glare es la colisión de ofertas simultáneas [21]. Perfect Negotiation asigna roles: el par Polite ejerce rollback de su oferta y acepta la remota; el Impolite ignora la oferta colisionada [8].
+La renegociación actualiza parámetros SDP al añadir/quitar pistas [8]; el Glare es la colisión de ofertas simultáneas [18]. Perfect Negotiation asigna roles: el par Polite ejerce rollback de su oferta y acepta la remota; el Impolite ignora la oferta colisionada [8].
 - **¿Cómo funciona `getDisplayMedia()`, qué restricciones tiene y en qué se diferencia de `getUserMedia()`?**  
-Captura superficies de pantalla del SO [22]; exige gesto de usuario y contexto seguro [22], y captura superficies de software en lugar de hardware físico (cámara/micrófono) [22].
+Captura superficies de pantalla del SO [19]; exige gesto de usuario y contexto seguro [19], y captura superficies de software en lugar de hardware físico (cámara/micrófono) [19].
 - **¿Cuándo conviene `replaceTrack()` y cuándo `addTrack()` para compartir pantalla?**  
 `replaceTrack()` para conmutar cámara por pantalla sin renegociar SDP ni variar el ancho de banda [8]; `addTrack()` para transmitir cámara y pantalla a la vez (PIP), asumiendo renegociación y doble ancho de banda [4].
 
@@ -804,25 +802,40 @@ Captura superficies de pantalla del SO [22]; exige gesto de usuario y contexto s
 
 ## REFERENCIAS BIBLIOGRÁFICAS
 
-[1] GeeksforGeeks, «Virtualization vs. Containerization in System Design», 2025.  
-[2] OVHcloud, «Virtualización de servidores: Definición y ventajas», OVHcloud Global, 2026.  
-[3] IBM, «What Is Containerization?», IBM Cloud Learn Hub, 2026.  
-[4] Universidad Tecnológica de Pereira (UTP), «Laboratorio: Mensajero WebRTC en contenedores Docker o máquinas virtuales», Asignatura Sistemas Distribuidos, 2026.  
-[5] AWS, «Contenedores o máquinas virtuales: diferencia entre tecnologías de implementación», AWS Documentation, 2026.  
-[6] DEV Community, «Docker Compose Networking: A Guide to Efficient Container Communication», DEV Community, 2025.  
-[7] DEV Community, «What is the difference between "expose" and "publish" in Docker?», DEV Community, 2025.  
-[8] W3C WebRTC Working Group, «WebRTC: Real-Time Communication in Browsers», W3C Recommendation Candidate, 2026.  
-[9] WebRTC Project, «Getting started with peer connections &amp; Peer connections», WebRTC.org, 2026.  
-[10] IETF RTCWEB Group, «WebRTC Tutorial: Real-Time Communication for the Web», IETF Proceedings, 2017.  
-[11] MDN Web Docs, «WebSocket API (WebSockets) - Web APIs», Mozilla Developer Network, 2026.  
-[12] MDN Web Docs, «Codecs used by WebRTC - Media», Mozilla Developer Network, 2026.  
-[13] MDN Web Docs, «RTCDataChannel - Web APIs», Mozilla Developer Network, 2026.  
-[14] RFC Editor, «RFC 6455: The WebSocket Protocol», Internet Engineering Task Force (IETF), 2011.  
-[15] Postman Blog, «WebSockets vs HTTP: Key Differences Explained», Postman, 2025.  
-[16] PubNub, «Comparing WebSocket Alternatives for Realtime Comms», PubNub Guides, 2025.  
-[17] Ably, «WebSocket alternatives: Comparing realtime protocols», 2025.  
-[18] MDN Web Docs, «MediaDevices: getUserMedia() method - Web APIs», Mozilla Developer Network, 2025.  
-[19] Cloudflare, «SFU vs. MCU vs. Peer-to-Peer for Real-Time Video», Cloudflare Perspectives, 2026.  
-[20] MiroTalk, «Choose an architecture - WebRTC Architectures (Mesh, SFU, MCU)», MiroTalk Documentation, 2026.  
-[21] W3C WebRTC Working Group, «WebRTC 1.0: Real-Time Communication Between Browsers - Section 10.7 Perfect Negotiation Example», World Wide Web Consortium, 2026.  
-[22] W3C WebRTC Working Group, «Screen Capture API - W3C Recommendation», World Wide Web Consortium, 2026.
+[1] AWS, «Docker vs VM - Difference Between Application Deployment Technologies», Amazon Web Services, 2026. https://aws.amazon.com/compare/the-difference-between-docker-vm/
+
+[2] Microsoft, «Virtualización de Hyper-V en Windows Server y Windows», Microsoft Learn, s. f. https://learn.microsoft.com/es-es/windows-server/virtualization/hyper-v/overview
+
+[3] AWS, «What Is Containerization?», Amazon Web Services, 2026. https://aws.amazon.com/what-is/containerization/
+
+[4] Universidad Tecnológica de Pereira (UTP), «Laboratorio: Mensajero WebRTC en contenedores Docker o máquinas virtuales», Asignatura Sistemas Distribuidos, 2026.
+
+[5] AWS, «Contenedores o máquinas virtuales: diferencia entre tecnologías de implementación», AWS Documentation, 2026.
+
+[6] Docker, «Networking in Compose», Docker Documentation, s. f. https://docs.docker.com/compose/how-tos/networking/
+
+[7] Docker, «Port publishing and mapping», Docker Documentation, s. f. https://docs.docker.com/engine/network/port-publishing/
+
+[8] W3C WebRTC Working Group, «WebRTC: Real-Time Communication in Browsers», W3C Recommendation Candidate, 2026.
+
+[9] WebRTC Project, «Getting started with peer connections & Peer connections», WebRTC.org, 2026.
+
+[10] W3C, «WebRTC: Real-Time Communication in Browsers», World Wide Web Consortium, 2025. https://www.w3.org/TR/webrtc/
+
+[11] MDN Web Docs, «WebSocket API (WebSockets) - Web APIs», Mozilla Developer Network, 2026.
+
+[12] MDN Web Docs, «Codecs used by WebRTC - Media», Mozilla Developer Network, 2026.
+
+[13] MDN Web Docs, «RTCDataChannel - Web APIs», Mozilla Developer Network, 2026.
+
+[14] RFC Editor, «RFC 6455: The WebSocket Protocol», Internet Engineering Task Force (IETF), 2011.
+
+[15] WebSocket.org, «WebSocket vs HTTP: When to Use Each Protocol», WebSocket.org, s. f. https://websocket.org/comparisons/http/
+
+[16] MDN Web Docs, «MediaDevices: getUserMedia() method - Web APIs», Mozilla Developer Network, 2025.
+
+[17] Mittal, D., «Design of WebRTC based Real Time Streaming System», Indian Institute of Technology Kharagpur, 2020. https://divyang-mittal.github.io/papers/BTP_1.pdf
+
+[18] W3C WebRTC Working Group, «WebRTC 1.0: Real-Time Communication Between Browsers - Section 10.7 Perfect Negotiation Example», World Wide Web Consortium, 2026.
+
+[19] W3C WebRTC Working Group, «Screen Capture API - W3C Recommendation», World Wide Web Consortium, 2026.
