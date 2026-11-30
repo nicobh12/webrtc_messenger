@@ -75,6 +75,10 @@ const elements = {
   p2pStateLabel: document.getElementById('p2p-state-label'),
   testCamera: document.getElementById('test-camera'),
   videoArea: document.getElementById('video-area'),
+  toggleParticipants: document.getElementById('toggle-participants'),
+  participantsPanel: document.getElementById('participants-panel'),
+  participantsList: document.getElementById('participants-list'),
+  screenRow: document.getElementById('screen-row'),
   localVideo: document.getElementById('local-video'),
   remoteVideos: document.getElementById('remote-videos'),
   remoteVideoTemplate: document.getElementById('remote-video-template'),
@@ -122,13 +126,43 @@ let activeRoom = null;
 let incomingGroupInviteRoomId = null;
 let pendingRoomCreate = null;
 let screenSharePeers = [];
+let remoteScreenSharer = null;
+let bandwidthProfile = 'default';
 
 function updateVideoLayout() {
   // En grupales, #remote-videos aloja las filas y también la tarjeta local.
-  const remoteTiles = Array.from(
-    elements.remoteVideos.querySelectorAll('.video-tile:not(.video-tile--local)')
-  );
-  const remoteCount = remoteTiles.length;
+  const allRemoteTiles = [...remoteVideoElements.values()]
+    .map((video) => video.closest('.video-tile'))
+    .filter(Boolean);
+  const screenTile = allRemoteTiles.find((tile) =>
+    tile.classList.contains('video-tile--screen-share')
+  ) ?? null;
+  const detectedSharer = screenTile?.dataset.peerId ?? null;
+  if (remoteScreenSharer !== detectedSharer) {
+    remoteScreenSharer = detectedSharer;
+    if (remoteScreenSharer && isSharingScreen && senderId > remoteScreenSharer) {
+      stopScreenShare()
+        .then(() => addSystemMessage('Otro participante está compartiendo; tu compartición se detuvo.'))
+        .catch((error) => {
+          addSystemMessage(`No se pudo detener la pantalla compartida: ${error.message}`);
+        });
+    }
+  }
+
+  const remoteTiles = allRemoteTiles.filter((tile) => tile !== screenTile);
+  if (screenTile) {
+    elements.screenRow.hidden = false;
+    if (screenTile.parentElement !== elements.screenRow) {
+      elements.screenRow.replaceChildren(screenTile);
+    }
+  } else {
+    elements.screenRow.hidden = true;
+    if (elements.screenRow.firstElementChild) {
+      elements.remoteVideos.append(elements.screenRow.firstElementChild);
+    }
+  }
+  elements.videoArea.classList.toggle('video-area--screen-share', Boolean(screenTile));
+  const remoteCount = allRemoteTiles.length;
   const hasIncomingCall =
     incomingInviteFrom !== null || incomingGroupInviteRoomId !== null;
   const layoutClass =
@@ -136,7 +170,7 @@ function updateVideoLayout() {
       ? hasIncomingCall
         ? 'video-area--incoming'
         : 'video-area--idle'
-      : remoteCount === 1
+      : remoteCount === 1 && !screenTile
         ? 'video-area--one-to-one'
         : 'video-area--group';
 
@@ -152,11 +186,12 @@ function updateVideoLayout() {
 
   if (layoutClass === 'video-area--group') {
     const hasLocalVideo = Boolean(localStream);
-    const total = remoteCount + (hasLocalVideo ? 1 : 0);
-    const rowCount =
-      total <= 4 ? Math.ceil(total / 2) : Math.ceil(total / 3);
-    const rowSizes = Array(rowCount).fill(Math.floor(total / rowCount));
-    for (let index = 0; index < total % rowCount; index += 1) {
+    const total = remoteTiles.length + (hasLocalVideo ? 1 : 0);
+    const rowCount = total > 0
+      ? total <= 4 ? Math.ceil(total / 2) : Math.ceil(total / 3)
+      : 0;
+    const rowSizes = Array(rowCount).fill(Math.floor(total / Math.max(rowCount, 1)));
+    for (let index = 0; index < total % Math.max(rowCount, 1); index += 1) {
       const rowIndex = rowCount === 2 ? rowCount - 1 - index : index;
       rowSizes[rowIndex] += 1;
     }
@@ -191,8 +226,10 @@ function updateVideoLayout() {
       }
     });
 
-    elements.videoArea.dataset.rows = String(rowCount);
-    elements.videoArea.dataset.cols = String(Math.max(...rowSizes));
+    if (rowCount > 0) {
+      elements.videoArea.dataset.rows = String(rowCount);
+      elements.videoArea.dataset.cols = String(Math.max(...rowSizes));
+    }
   } else {
     remoteTiles.forEach((tile, index) => {
       if (elements.remoteVideos.children[index] !== tile) {
@@ -220,6 +257,7 @@ function updateVideoLayout() {
       incomingInviteFrom !== null ||
       incomingGroupInviteRoomId !== null
   );
+  renderParticipantsPanel();
 }
 
 function isInGroupCall() {
@@ -228,6 +266,47 @@ function isInGroupCall() {
 
 function isInCall() {
   return activePeer !== null || activeRoom !== null;
+}
+
+function getCallParticipantIds() {
+  if (activeRoom !== null) {
+    return [...(roomParticipants.get(activeRoom) ?? [])];
+  }
+  if (activePeer !== null && callStates.get(activePeer) === 'in-call') {
+    return [senderId, activePeer];
+  }
+  return [];
+}
+
+function renderParticipantsPanel() {
+  const participants = getCallParticipantIds();
+  const canShowParticipants = participants.length > 2;
+  elements.toggleParticipants.hidden = !canShowParticipants;
+  if (!canShowParticipants) {
+    elements.participantsPanel.hidden = true;
+    elements.toggleParticipants.setAttribute('aria-expanded', 'false');
+  }
+
+  elements.participantsList.replaceChildren();
+  for (const participant of participants) {
+    const row = document.createElement('li');
+    row.className = 'participant-row';
+    const name = document.createElement('span');
+    name.textContent = participant === senderId ? `${participant} (tú)` : participant;
+    row.append(name);
+
+    if (
+      (participant === senderId && isSharingScreen) ||
+      (participant !== senderId && participant === remoteScreenSharer)
+    ) {
+      const screenIcon = document.createElement('span');
+      screenIcon.className = 'participant-row__screen';
+      screenIcon.textContent = '🖥️';
+      screenIcon.setAttribute('aria-label', 'Comparte pantalla');
+      row.append(screenIcon);
+    }
+    elements.participantsList.append(row);
+  }
 }
 
 function normalizeUserId(value) {
@@ -769,6 +848,9 @@ function createRemoteVideo(target) {
   tile.querySelector('.video-tile__label').textContent = target;
   elements.remoteVideos.append(tile);
   video.dataset.peerId = target;
+  video.addEventListener('resize', () => updateRemoteScreenHeuristic(video));
+  video.addEventListener('loadedmetadata', () => updateRemoteScreenHeuristic(video));
+  video.addEventListener('playing', () => updateRemoteScreenHeuristic(video));
   remoteVideoElements.set(target, video);
   updateVideoLayout();
   return video;
@@ -776,6 +858,9 @@ function createRemoteVideo(target) {
 
 function showRemoteVideo(target, stream) {
   const video = remoteVideoElements.get(target) ?? createRemoteVideo(target);
+  if (video.srcObject !== stream) {
+    delete video.dataset.initialAspectRatio;
+  }
   video.srcObject = stream;
   updateRemoteVideoTile(video, target, stream);
 
@@ -785,6 +870,34 @@ function showRemoteVideo(target, stream) {
       console.warn(`No se pudo reproducir el video remoto de ${target}:`, error);
     });
   }
+}
+
+function updateRemoteScreenHeuristic(video) {
+  const width = video.videoWidth;
+  const height = video.videoHeight;
+  if (!width || !height) return;
+
+  const tile = video.closest('.video-tile');
+  if (!tile) return;
+
+  // Sin señalización, solo detectamos cambios de dimensiones relativos al primer frame.
+  const aspectRatio = width / height;
+  if (!video.dataset.initialAspectRatio) {
+    video.dataset.initialAspectRatio = String(aspectRatio);
+  }
+  const initialAspectRatio = Number(video.dataset.initialAspectRatio);
+  const isScreenShare =
+    width > 1280 ||
+    height > 720 ||
+    Math.abs(aspectRatio - initialAspectRatio) >= 0.25;
+  tile.classList.toggle('video-tile--screen-share', isScreenShare);
+
+  if (isScreenShare) {
+    tile.setAttribute('aria-label', `Pantalla compartida de ${video.dataset.peerId}`);
+  } else {
+    tile.setAttribute('aria-label', `Video del par ${video.dataset.peerId}`);
+  }
+  updateVideoLayout();
 }
 
 function resetRemoteVideo(video) {
@@ -839,6 +952,7 @@ async function ensureLocalStream() {
 function stopLocalStream() {
   if (localStream) Media.stopStream(localStream);
   localStream = null;
+  bandwidthProfile = 'default';
   elements.localVideo.srcObject = null;
   localVideoTile.classList.remove('video-tile--local-active');
   updateVideoLayout();
@@ -846,6 +960,46 @@ function stopLocalStream() {
   setControlLabel(elements.muteButton, 'Mutear');
   setControlLabel(elements.cameraButton, 'Apagar cámara');
   updateCallUI();
+}
+
+async function applyBandwidthControl() {
+  const totalParticipants = activeRoom !== null
+    ? roomParticipants.get(activeRoom)?.size ?? 1
+    : activePeer !== null
+      ? 2
+      : 1;
+  const targetProfile = totalParticipants <= 2
+    ? 'default'
+    : totalParticipants === 3
+      ? '540p'
+      : '480p';
+  if (targetProfile === bandwidthProfile) return;
+
+  const track = Media.getVideoTrack(localStream);
+  if (!track || !track.enabled) return;
+  if (typeof track.applyConstraints !== 'function') {
+    console.warn(
+      'El navegador no admite applyConstraints para el video local; se conserva la resolución actual. ' +
+        'En producción puede usarse RTCRtpSender.setParameters() con maxBitrate.'
+    );
+    return;
+  }
+
+  const constraints = targetProfile === '540p'
+    ? { width: { ideal: 960 }, height: { ideal: 540 } }
+    : targetProfile === '480p'
+      ? { width: { ideal: 640 }, height: { ideal: 480 } }
+      : { width: { ideal: 1280 }, height: { ideal: 720 } };
+  try {
+    await track.applyConstraints(constraints);
+    bandwidthProfile = targetProfile;
+  } catch (error) {
+    console.warn(
+      `No se pudo aplicar el perfil de ancho de banda ${targetProfile}; se conserva la resolución actual. ` +
+        'En producción puede usarse RTCRtpSender.setParameters() con maxBitrate.',
+      error
+    );
+  }
 }
 
 // replaceTrack conserva un único flujo de video y evita otra oferta SDP.
@@ -866,11 +1020,16 @@ function isCallSessionActive(roomId, peer) {
 }
 
 async function startScreenShare() {
+  if (isSharingScreen) return;
+  if (remoteScreenSharer !== null) {
+    addSystemMessage('Ya hay alguien compartiendo pantalla. Espera a que termine.');
+    return;
+  }
   if (!isInCall() || (!activeRoom && callStates.get(activePeer) !== 'in-call')) {
     addSystemMessage('Inicia una llamada antes de compartir pantalla');
     return;
   }
-  if (isStartingScreenShare || isSharingScreen || isStoppingScreenShare) return;
+  if (isStartingScreenShare || isStoppingScreenShare) return;
   if (!Media.isDisplaySupported()) {
     addSystemMessage('Tu navegador no soporta compartir pantalla');
     return;
@@ -893,6 +1052,11 @@ async function startScreenShare() {
     capturedStream = await Media.getDisplayMedia();
     if (!isCallSessionActive(sessionRoom, target)) {
       Media.stopStream(capturedStream);
+      return;
+    }
+    if (remoteScreenSharer !== null && senderId > remoteScreenSharer) {
+      Media.stopStream(capturedStream);
+      addSystemMessage('Otro participante está compartiendo; tu compartición se detuvo.');
       return;
     }
 
@@ -996,6 +1160,9 @@ async function stopScreenShare() {
         elements.localVideo.srcObject = null;
       }
       isStoppingScreenShare = false;
+      remoteScreenSharer = [...remoteVideoElements.entries()].find(([, video]) =>
+        video.closest('.video-tile')?.classList.contains('video-tile--screen-share')
+      )?.[0] ?? null;
       updateVideoLayout();
       updateCallUI();
     }
@@ -1205,6 +1372,7 @@ function updateCallUI() {
   elements.toggleScreenButton.title = isSharingScreen
     ? 'Dejar de compartir pantalla'
     : 'Compartir pantalla durante la llamada';
+  renderParticipantsPanel();
   renderAddParticipantPanel();
 }
 
@@ -1344,6 +1512,7 @@ function onRoomJoined(message) {
   );
   participants.add(senderId);
   roomParticipants.set(roomId, participants);
+  applyBandwidthControl();
   updateVideoLayout();
   updateCallUI();
 }
@@ -1365,6 +1534,7 @@ function onRoomInvite(message) {
     roomParticipants.set(roomId, participants);
     activePeer = null;
     callStates.set(from, 'idle');
+    applyBandwidthControl();
     sendRoomMessage('room-join', { roomId, target: owner });
     updateVideoLayout();
     updateCallUI();
@@ -1421,6 +1591,7 @@ async function acceptRoomInvite(roomId) {
     incomingGroupInviteRoomId = null;
     elements.addParticipantPanel.hidden = true;
     renderPendingInvites();
+    await applyBandwidthControl();
     updateVideoLayout();
     updateCallUI();
   } catch (error) {
@@ -1471,6 +1642,7 @@ function onRoomParticipantJoined(message) {
   } catch (error) {
     addSystemMessage(`No se pudo conectar con ${userId}: ${error.message}`);
   }
+  applyBandwidthControl();
   updateVideoLayout();
   updateCallUI();
 }
@@ -1511,11 +1683,13 @@ function onRoomParticipantLeft(message) {
     activeRoom = null;
     activePeer = remainingPeer;
     callStates.set(remainingPeer, 'in-call');
+    applyBandwidthControl();
     updateVideoLayout();
     updateCallUI();
     return;
   }
 
+  applyBandwidthControl();
   updateVideoLayout();
   updateCallUI();
 }
@@ -1650,6 +1824,7 @@ async function joinRoomById() {
         addSystemMessage(`No se pudo conectar con ${participant}: ${error.message}`);
       }
     }
+    await applyBandwidthControl();
     elements.joinRoomIdInput.value = '';
     elements.addParticipantPanel.hidden = true;
     elements.addParticipantPanel.dataset.joinMode = '';
@@ -1717,6 +1892,7 @@ async function startCall(target) {
   updateCallUI();
   try {
     await ensureLocalStream();
+    await applyBandwidthControl();
   } catch (error) {
     if (attempt === callStartAttempt) {
       isStartingCall = false;
@@ -1735,6 +1911,7 @@ async function startCall(target) {
 
   activePeer = peerId;
   callStates.set(peerId, 'calling');
+  await applyBandwidthControl();
   updateVideoLayout();
   updateCallUI();
 
@@ -1804,6 +1981,7 @@ async function acceptCall() {
     incomingInviteFrom = null;
     activePeer = from;
     callStates.set(from, 'in-call');
+    await applyBandwidthControl();
     updateVideoLayout();
     updateCallUI();
   } catch (error) {
@@ -1853,6 +2031,7 @@ function onCallAccept(message) {
     ensurePeerConnection(from);
     addLocalTracks(from, localStream);
     callStates.set(from, 'in-call');
+    applyBandwidthControl();
     updateVideoLayout();
     updateCallUI();
   } catch (error) {
@@ -2352,6 +2531,13 @@ elements.startCallButton.addEventListener('click', async () => {
 });
 
 elements.hangupButton.addEventListener('click', hangupCall);
+elements.toggleParticipants.addEventListener('click', () => {
+  elements.participantsPanel.hidden = !elements.participantsPanel.hidden;
+  elements.toggleParticipants.setAttribute(
+    'aria-expanded',
+    String(!elements.participantsPanel.hidden)
+  );
+});
 elements.addParticipantButton.addEventListener('click', () => {
   elements.addParticipantPanel.dataset.joinMode = '';
   elements.addParticipantPanel.hidden = !elements.addParticipantPanel.hidden;
@@ -2414,6 +2600,7 @@ elements.cameraButton.addEventListener('click', () => {
 
   setControlLabel(elements.cameraButton, enabled ? 'Apagar cámara' : 'Encender cámara');
   elements.cameraButton.title = enabled ? 'Apagar cámara' : 'Encender cámara';
+  if (enabled) applyBandwidthControl();
 });
 
 loadConversations();

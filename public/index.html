@@ -72,6 +72,20 @@
           </div>
 
           <div class="video-area video-area--idle" id="video-area">
+            <button
+              id="toggle-participants"
+              type="button"
+              aria-expanded="false"
+              aria-controls="participants-panel"
+              hidden
+            >
+              <span aria-hidden="true">👥</span>
+              Participantes
+            </button>
+            <section id="participants-panel" aria-label="Participantes de la llamada" hidden>
+              <h3>Participantes</h3>
+              <ul id="participants-list"></ul>
+            </section>
             <div id="incoming-call" hidden>
               <span id="incoming-call-from"></span> te está llamando
               <button id="accept-call" type="button">Aceptar</button>
@@ -82,6 +96,8 @@
               <button id="accept-group-call" type="button">Unirse</button>
               <button id="reject-group-call" type="button">Rechazar</button>
             </div>
+
+            <div id="screen-row" hidden></div>
 
             <article class="video-tile video-tile--local" aria-label="Video local">
               <video id="local-video" autoplay muted playsinline></video>
