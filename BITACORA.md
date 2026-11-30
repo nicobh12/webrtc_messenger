@@ -197,3 +197,69 @@
 
   * **Uso de herramientas de IA:**
     * **GitHub Copilot:** Asistencia en la implementación de la captura de video local y en la configuración de permisos para acceder a la cámara y al micrófono.
+
+### Entrada 9: 29 de noviembre de 2026
+
+* **Tiempo estimado: 7 horas**
+
+* **Actividades realizadas:**
+
+* **Implementación de transferencia de archivos mediante WebRTC:**
+
+  * Desarrollo de la funcionalidad de transferencia de archivos P2P utilizando el canal RTCDataChannel previamente implementado para el chat.
+
+  * Implementación de la fragmentación de archivos en bloques (chunks) de 16 KB (16384 bytes), permitiendo transmitir archivos binarios sin necesidad de convertirlos a cadenas JSON.
+
+  * Integración de un mecanismo de control de flujo mediante `bufferedAmount` y el evento `bufferedamountlow`, evitando saturar el canal de comunicación durante el envío de archivos.
+
+  * Implementación del cálculo y verificación de integridad mediante SHA-256, tanto en el emisor como en el receptor, para comprobar que los archivos recibidos coincidan con los originales.
+
+  * Desarrollo de la lógica de reensamblaje de los fragmentos recibidos y generación del archivo final mediante Blob, habilitando su descarga una vez verificada su integridad.
+
+* **Mejoras en la interfaz de transferencia de archivos:**
+
+  * Integración de un botón de adjuntar archivos (📎) directamente en la barra de entrada del chat.
+
+  * Ajuste del comportamiento del botón de envío para permitir enviar archivos sin necesidad de escribir un mensaje de texto, manteniendo también la posibilidad de enviar ambos al mismo tiempo.
+
+* **Historial y persistencia de transferencias:**
+
+  * Integración de las transferencias de archivos en el historial de las conversaciones, diferenciando los archivos enviados de los recibidos.
+
+  * Integración de estos registros con el mecanismo de persistencia existente mediante localStorage, permitiendo conservar el historial de transferencias incluso después de recargar la aplicación.
+
+  * Se conservan únicamente sus metadatos, por lo que los registros permanecen disponibles aunque los archivos ya no puedan descargarse después de recargar la página.
+
+* **Límite de tamaño y transferencias multicast:**
+
+  * Implementación de un límite máximo de 50 MB por archivo, tanto en el emisor como en el receptor, para evitar transferencias que puedan comprometer el rendimiento de la aplicación.
+
+  * Ampliación de la funcionalidad de envío para permitir transferir archivos a varios destinatarios seleccionados mediante el mecanismo de multicast del chat.
+
+  * Implementación del envío independiente por cada destinatario, utilizando un identificador de transferencia diferente para cada archivo y cada conexión P2P.
+
+* **Pruebas y ajustes:**
+
+  * Verificación del envío y recepción de archivos entre dos clientes conectados mediante RTCDataChannel.
+
+  * Comprobación de la integridad de los archivos recibidos.
+
+  * Pruebas con diferentes tamaños de archivos para verificar el funcionamiento del control de flujo y el límite máximo establecido.
+
+  * Verificación de la persistencia de los mensajes de transferencia en el historial después de recargar la aplicación.
+
+  * Comprobación del envío de archivos a varios destinatarios.
+
+  * Revisión del funcionamiento general del chat, el multicast de mensajes de texto y la videollamada después de integrar las nuevas funcionalidades.
+
+* **Problemas y soluciones:**
+
+  *  La transferencia de archivos inicialmente se gestionaba desde una sección independiente de la interfaz, por lo que se modificó la distribución del chat para integrar la selección de archivos directamente en la barra de entrada mediante un botón de adjuntar.
+
+    Debido a que los archivos binarios no pueden almacenarse de manera adecuada en localStorage, se optó por persistir únicamente los metadatos de las transferencias, manteniendo el historial sin almacenar el contenido de los archivos.
+
+    Se estableció un límite de 50 MB por archivo para controlar el consumo de memoria durante las operaciones de lectura, fragmentación y reensamblaje.
+
+* Uso de herramientas de IA:
+
+    GitHub Copilot: Apoyo en la implementación de la transferencia P2P de archivos mediante RTCDataChannel, integración del control de flujo y verificación de integridad SHA-256, así como en los ajustes de interfaz, persistencia del historial y envío multicast de archivos.

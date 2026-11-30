@@ -1,42 +1,41 @@
 # Mensajero WebRTC
 
-Chat de texto 1 a 1 **directo entre navegadores** mediante `RTCDataChannel` (P2P), sobre dos nodos Docker (`nodo-a` y `nodo-b`). El WebSocket ya **no transporta el chat**: se usa solo para registro, presencia, señalización WebRTC (`offer`/`answer`/`candidate`) y como **fallback** si el canal P2P no está disponible.
+Mensajero WebRTC desplegado sobre dos nodos Docker (`nodo-a` y `nodo-b`). Incluye:
 
-La comunicación entre servidores usa WebSocket sobre los nombres DNS internos de Docker Compose (`ws://` sin certificados y `wss://` cuando HTTPS está configurado). No se usa `localhost` para el enlace entre nodos.
+- Chat de texto **P2P** mediante `RTCDataChannel`, con **fallback** por WebSocket.
+- **Multicast de texto** a varios destinatarios.
+- **Llamadas de audio y video 1 a 1** con `getUserMedia`, mute, apagado de cámara y colgado.
+- **Transferencia P2P de archivos** por chunks de 16 KiB, control de flujo y verificación SHA-256, también con multicast.
+- **HTTPS opcional** con certificados locales para usar cámara y micrófono desde la LAN.
+
+El WebSocket se usa para registro, presencia, señalización WebRTC (`offer`/`answer`/`candidate`), control de llamadas y chat de fallback. El audio y el video viajan por SRTP y el chat/archivos por `RTCDataChannel`, directamente entre navegadores.
 
 ## Arquitectura
 
 ```text
-        ┌──────────────────────────── RTCDataChannel (chat P2P) ───────────────────────────┐
-        │                                                                                  │
-        ▼                                                                                  │
-┌──────────────┐        ws://localhost:3000        ┌────────────────────┐                  │
-│ Navegador    │ ─────────────────────────────────> │ nodo-a             │                  │
-│ Alice        │ <───────────────────────────────── │ HTTP + WS :3000    │                  │
-└──────────────┘   registro · presencia · SDP/ICE   │                    │                  │
-        ▲                                           │  /peer  ◄──────────┼──┐               │
-        │                                           └────────────────────┘  │               │
-        │                                                                   │               │
-        │                               ws://nodo-b:3000/peer               │               │
-        │                               (DNS interno de Compose)            │               │
-        │                                                                   │               │
-┌──────────────┐        ws://localhost:3001        ┌────────────────────┐  │               │
-│ Navegador    │ ─────────────────────────────────> │ nodo-b             │  │               │
-│ Bob          │ <───────────────────────────────── │ HTTP + WS :3000    │ ◄┘               │
-└──────────────┘   registro · presencia · SDP/ICE   │                    │                  │
-        ▲                                           │  /peer  ◄──────────┼──┐               │
-        │                                           └────────────────────┘  │               │
-        │                                                                   │               │
-        └───────────────────────────────────────────────────────────────────┴───────────────┘
+┌────────────────┐    HTTP/WS :3000     ┌─────────────────────┐
+│ Navegador A    │ ───────────────────> │ nodo-a              │
+│ (alice)        │ <─────────────────── │ HTTP + WS :3000     │
+└───────┬────────┘  registro · presencia │ /peer <───────────┐ │
+        │           SDP/ICE · fallback   └───────────────────┼─┘
+        │                                                    │
+        │  SRTP (audio/video)                                │ ws://nodo-b:3000/peer
+        │  RTCDataChannel (chat/archivos)                    │ (DNS interno de Compose)
+        │                                                    │
+┌───────▼────────┐    HTTP/WS :3001     ┌───────────────────┴─┐
+│ Navegador B    │ ───────────────────> │ nodo-b              │
+│ (bob)          │ <─────────────────── │ HTTP + WS :3000     │
+└────────────────┘  registro · presencia └─────────────────────┘
 ```
 
-Cada nodo mantiene tres tipos de comunicación claramente separados:
+Cada nodo mantiene cuatro tipos de comunicación separados:
 
 | Tipo | Ruta | Propósito |
 |---|---|---|
-| Socket de cliente | `/` | Navegadores: registro, presencia, señalización WebRTC y chat de fallback. |
-| Socket de nodo | `/peer?node=<nombre>` | Presencia distribuida y reenvío de señalización entre nodos. |
-| Canal P2P | `RTCDataChannel` (`chat`) | Mensajes 1 a 1 entre navegadores, sin pasar por el servidor. |
+| Socket de cliente | `/` | Navegadores: registro, presencia, señalización WebRTC, control de llamadas y chat de fallback. |
+| Socket de nodo | `/peer?node=<nombre>` | Presencia distribuida, reenvío de señalización y entrega de chat entre nodos. |
+| Canal P2P de datos | `RTCDataChannel` (`chat`) | Mensajes de chat y archivos entre navegadores. |
+| Canal P2P de medios | SRTP sobre ICE/UDP | Audio y video de la llamada. |
 
 Los sockets de nodo no se mezclan con los clientes: no aparecen en `localUsers`, no reciben chats por broadcast y no se cuentan como clientes en `/health`.
 
@@ -77,7 +76,7 @@ El chat 1 a 1 se negocia una sola vez por interlocutor y luego viaja directo ent
 }
 ```
 
-6. El receptor valida el JSON, fuerza `sender` al `userId` del par del canal (anti-suplantación) y reutiliza el mismo render del chat (`onChat`).
+6. El receptor valida el JSON, fuerza `sender` al `userId` del par del canal (anti-suplantación) y reutiliza el mismo render del chat.
 7. Si el destinatario no está en el directorio, el canal no abre en **10 s** o el envío falla, el mensaje se envía por WebSocket y se marca `enviado por WebSocket (fallback)`.
 
 Reglas de la negociación:
@@ -98,6 +97,30 @@ Indicadores P2P en la interfaz:
 | Rojo | `failed` | La conexión falló (usuario desconectado o nodo inalcanzable). |
 
 El indicador aparece junto al selector de destinatario y como punto en cada usuario del directorio.
+
+### Llamada de audio y video 1 a 1
+
+1. El usuario selecciona **un** destinatario y pulsa **Iniciar videollamada**.
+2. El cliente pide cámara y micrófono con `getUserMedia` y muestra el video local.
+3. Se envía `call-invite` por WebSocket. El receptor ve la invitación y puede **Aceptar** o **Rechazar**.
+4. Si acepta, responde `call-accept`; ambos crean/usan la `RTCPeerConnection` del par, añaden las pistas locales con `addTrack` y reciben las remotas con `ontrack`.
+5. Los controles permiten **Mutear**, **Apagar cámara** y **Colgar**.
+6. Si el destinatario ya está en otra llamada, responde `call-busy` y el emisor vuelve a estado inactivo.
+
+La llamada usa el mismo canal de señalización que el chat, pero los medios viajan por SRTP.
+
+### Transferencia P2P de archivos
+
+Los archivos se envían por el `RTCDataChannel` existente, sin pasar por el servidor:
+
+1. El emisor calcula el SHA-256 del archivo y envía `file-meta` (nombre, tamaño, MIME y hash).
+2. El archivo se divide en chunks de **16 KiB**. Antes de cada chunk se envía `file-chunk-meta` y después el `ArrayBuffer` binario.
+3. El control de flujo usa `bufferedAmount` y `bufferedAmountLowThreshold` (64 KiB): si el buffer supera el umbral, el emisor espera el evento `bufferedamountlow`.
+4. Al terminar se envía `file-end`; el receptor reensambla el `Blob`, comprueba el tamaño y verifica el SHA-256.
+5. Si el hash coincide, se habilita la descarga y se muestra la verificación en la interfaz.
+6. Se permiten archivos de hasta **50 MiB** por archivo. El multicast usa un `transferId` independiente por archivo y destinatario; un fallo con un peer no detiene los demás.
+
+El historial del chat persiste únicamente los metadatos de la transferencia (nombre, tamaño, dirección, resultado y destinatarios). El `Blob` y el enlace temporal de descarga no se guardan en `localStorage`, así que tras recargar permanece el registro, pero el archivo debe descargarse antes de cerrar o recargar la página.
 
 ### Enrutamiento de un mensaje
 
@@ -129,6 +152,171 @@ La presencia sí se difunde, porque es información de directorio; el chat **nun
 - Al perder todos los enlaces con un nodo, se eliminan sus usuarios remotos y se fallan los mensajes pendientes hacia ese nodo.
 - Al reconectar, `peer-hello` reenvía el snapshot de usuarios y el directorio se resincroniza automáticamente. Las conexiones P2P se restablecen cuando el usuario vuelve a estar presente.
 
+## Requisitos
+
+### Obligatorios
+
+- **Docker Desktop** (Windows/macOS) o **Docker Engine** (Linux) con **Docker Compose v2**.
+  - Comprobar: `docker --version` y `docker compose version`.
+- **Navegador moderno con WebRTC**: Chrome, Edge o Firefox actuales.
+- **Cámara y micrófono** para las llamadas (el chat y los archivos funcionan sin ellos).
+- **Puertos libres en el host**: `3000` y `3001`.
+- Para usar cámara/micrófono desde otro dispositivo de la LAN: **HTTPS** o `localhost`. En HTTP plano sobre una IP privada, `navigator.mediaDevices` no está disponible.
+
+### Opcionales
+
+- **OpenSSL** para generar certificados autofirmados (`certs/server.key` y `certs/server.crt`). En Windows puede usarse OpenSSL de Git Bash, WSL o una distribución de OpenSSL.
+- **Node.js 18 o superior + npm** para ejecutar sin Docker o para usar `wscat`.
+- Acceso a **STUN** (`stun.l.google.com:19302`, UDP) para establecer la conexión P2P. Si la red lo bloquea, el chat puede seguir por WebSocket, pero audio/video pueden fallar.
+
+## Instrucciones de ejecución
+
+### 1. Con Docker Compose (recomendado)
+
+Desde la raíz del proyecto:
+
+```bash
+docker compose up --build
+```
+
+En segundo plano:
+
+```bash
+docker compose up --build -d
+```
+
+Comprobar el estado de los contenedores:
+
+```bash
+docker compose ps
+```
+
+Comprobar que el nodo responde:
+
+```bash
+curl http://localhost:3000/health
+```
+
+En PowerShell:
+
+```powershell
+Invoke-RestMethod http://localhost:3000/health
+```
+
+Abrir la interfaz:
+
+- `http://localhost:3000` (nodo-a)
+- `http://localhost:3001` (nodo-b)
+
+Para una prueba rápida con dos usuarios:
+
+- Alice: `http://localhost:3000/?user=alice&target=bob`
+- Bob: `http://localhost:3001/?user=bob&target=alice`
+
+El identificador también se guarda en `localStorage` y puede cambiarse con el botón ✎ de la barra superior.
+
+### 2. HTTPS para cámara y micrófono desde la LAN
+
+Sin certificados, el servidor arranca en HTTP y avisa que el acceso a la cámara desde celulares no estará disponible. Para habilitar HTTPS, desde la raíz del proyecto:
+
+```bash
+mkdir certs
+openssl genrsa -out certs/server.key 2048
+openssl req -new -key certs/server.key -out certs/server.csr
+openssl x509 -req -days 365 -in certs/server.csr -signkey certs/server.key -out certs/server.crt
+```
+
+Docker monta `./certs` como solo lectura en ambos nodos. Reconstruye y reinicia:
+
+```bash
+docker compose down
+docker compose up --build
+```
+
+Abrir en la PC:
+
+- `https://localhost:3000`
+- `https://localhost:3001`
+
+Aceptar la advertencia del certificado autofirmado. Desde un celular conectado a la misma LAN:
+
+- `https://IP_DE_TU_PC:3000`
+- `https://IP_DE_TU_PC:3001`
+
+Aceptar la advertencia y conceder permisos de cámara y micrófono. La IP LAN se obtiene con `ipconfig` en Windows o `ip addr` en Linux.
+
+El cliente selecciona `wss://` automáticamente al abrir la página por HTTPS. Los enlaces entre nodos también usan `wss://` cuando ambos certificados están disponibles. Si necesitas rutas distintas, configura `TLS_KEY` y `TLS_CERT`; en Docker deben apuntar a archivos dentro del contenedor.
+
+El certificado es autofirmado y sirve para desarrollo en una red de confianza; no lo uses como certificado público. No compartas ni subas `certs/server.key`.
+
+### 3. Ejecución local sin Docker (opcional)
+
+Requiere `npm install` y Node.js 18+.
+
+En Bash/Linux/macOS:
+
+```bash
+# Terminal 1
+PORT=4100 NODE_NAME=nodo-a PEER_URLS='nodo-b=ws://127.0.0.1:4200/peer' npm start
+
+# Terminal 2
+PORT=4200 NODE_NAME=nodo-b PEER_URLS='nodo-a=ws://127.0.0.1:4100/peer' npm start
+```
+
+En PowerShell:
+
+```powershell
+# Terminal 1
+$env:PORT='4100'; $env:NODE_NAME='nodo-a'; $env:PEER_URLS='nodo-b=ws://127.0.0.1:4200/peer'; npm start
+
+# Terminal 2
+$env:PORT='4200'; $env:NODE_NAME='nodo-b'; $env:PEER_URLS='nodo-a=ws://127.0.0.1:4100/peer'; npm start
+```
+
+Abrir `http://localhost:4100` y `http://localhost:4200`. Si existen los certificados, se usarán automáticamente y las URLs serán `https://`.
+
+### 4. Detener los servicios
+
+```bash
+docker compose down
+```
+
+Para eliminar también la imagen local:
+
+```bash
+docker compose down --rmi local
+```
+
+## Puertos y URLs
+
+| Servicio | Puerto interno | Puerto del host | Interfaz | WebSocket del cliente |
+|---|---|---|---|---|
+| `nodo-a` | `3000` | `3000` | `http://localhost:3000` o `https://localhost:3000` | `ws://localhost:3000` o `wss://localhost:3000` |
+| `nodo-b` | `3000` | `3001` | `http://localhost:3001` o `https://localhost:3001` | `ws://localhost:3001` o `wss://localhost:3001` |
+
+| Comunicación | URL interna | Notas |
+|---|---|---|
+| Cliente → nodo | `/` | El WebSocket del navegador se conecta a la raíz del mismo origen. |
+| Nodo ↔ nodo | `ws://nodo-b:3000/peer` y `ws://nodo-a:3000/peer` | Usa nombres DNS internos de Compose; nunca `localhost`. |
+| Medios P2P | UDP dinámico negociado por ICE | SRTP; no usa los puertos 3000/3001. |
+| Datos P2P | SCTP sobre DTLS/UDP | Chat y archivos; no usa los puertos 3000/3001. |
+
+> `3000` y `3001` son los únicos puertos publicados por Compose. El puerto interno de ambos contenedores es `3000`.
+
+## Uso de la interfaz
+
+1. Abrir Alice en `http://localhost:3000/?user=alice&target=bob`.
+2. Abrir Bob en `http://localhost:3001/?user=bob&target=alice`.
+3. La barra superior muestra el ID, el nodo, el estado de los enlaces (`Enlaces: nodo-b`) y el estado de la conexión.
+4. El panel **Directorio** lista los usuarios conectados y el nodo donde están; cada usuario muestra un punto con su estado P2P.
+5. Para chatear con varios destinatarios, usar **Ctrl/Cmd + clic** sobre los usuarios del directorio. El campo **Para** muestra la selección.
+6. Escribir el mensaje y pulsar **Enviar** o Enter. El mensaje propio muestra `enviado por RTCDataChannel` (P2P) o `enviado por WebSocket (fallback)`.
+7. Adjuntar archivos con el botón 📎. Se pueden seleccionar varios archivos; cada uno se envía a todos los destinatarios seleccionados.
+8. Para una videollamada, seleccionar **un solo** destinatario y pulsar **Iniciar videollamada**. El receptor acepta o rechaza. Durante la llamada se puede mutear, apagar la cámara o colgar.
+9. El botón **Probar cámara** captura y muestra el video local sin iniciar una llamada.
+
+> La llamada actual es 1 a 1. Si se seleccionan varios destinatarios, la llamada no se inicia; el chat y los archivos sí admiten multicast.
+
 ## Protocolo JSON
 
 ### Cliente → nodo
@@ -136,11 +324,17 @@ La presencia sí se difunde, porque es información de directorio; el chat **nun
 | `type` | Campos | Descripción |
 |---|---|---|
 | `register` | `userId` | Registra el socket con un identificador estable. |
+| `who` | — | Solicita el directorio actual. |
 | `offer` | `sender`, `target`, `sdp` | Oferta SDP para iniciar la sesión P2P. |
 | `answer` | `sender`, `target`, `sdp` | Respuesta SDP a una oferta. |
 | `candidate` | `sender`, `target`, `candidate` | Candidato ICE (trickle). |
 | `chat` | `messageId`, `sender`, `target`, `text` | Mensaje dirigido **solo como fallback**. |
-| `who` | — | Solicita el directorio actual. |
+| `chat-multicast` | `messageId`, `sender`, `targets[]`, `text` | Mensaje de fallback a varios destinatarios. |
+| `call-invite` | `sender`, `target` | Invita a una llamada 1 a 1. |
+| `call-accept` | `sender`, `target` | Acepta la llamada. |
+| `call-reject` | `sender`, `target`, `reason?` | Rechaza la llamada. |
+| `call-hangup` | `sender`, `target` | Cuelga la llamada. |
+| `call-busy` | `sender`, `target` | Indica que el destinatario está ocupado. |
 
 ### Nodo → cliente
 
@@ -153,6 +347,8 @@ La presencia sí se difunde, porque es información de directorio; el chat **nun
 | `chat` | `messageId`, `sender`, `target`, `text`, `fromNode` | Mensaje entregado por la ruta de fallback. |
 | `chat-ack` | `messageId`, `target`, `targetNode`, `status` | Entrega confirmada por la ruta de fallback. |
 | `chat-error` | `messageId`, `target`, `reason`, `detail` | Mensaje de fallback no entregado. |
+| `chat-multicast-ack` | `messageId`, `sender`, `results[]` | Resultado por destinatario del multicast. |
+| `call-invite` / `call-accept` / `call-reject` / `call-hangup` / `call-busy` | `sender`, `target`, `fromNode`, `reason?` | Control de llamada entregado al destinatario. |
 | `error` | `code`, `detail` | Error de protocolo. |
 
 Motivos de `chat-error`: `missing-target`, `empty-text`, `offline`, `peer-unreachable`, `timeout`, `remote-error`.
@@ -163,11 +359,22 @@ Motivos de `chat-error`: `missing-target`, `empty-text`, `offline`, `peer-unreac
 |---|---|---|
 | `peer-hello` | `node`, `sessionId`, `seq`, `users[]` | Saludo y snapshot de usuarios locales. |
 | `peer-presence` | `node`, `sessionId`, `seq`, `event`, `userId` | Alta o baja de un usuario (`join`/`leave`). |
-| `peer-signal` | `signalType`, `originNode`, `sender`, `target`, `sdp` \| `candidate` | Reenvío de señalización WebRTC entre nodos. |
+| `peer-signal` | `signalType`, `originNode`, `sender`, `target`, `sdp` \| `candidate` \| `reason?` | Reenvío de señalización WebRTC y control de llamadas entre nodos. |
 | `peer-chat` | `messageId`, `originNode`, `sender`, `target`, `text`, `hops[]` | Mensaje de fallback a entregar en el nodo receptor. |
 | `peer-ack` | `messageId`, `sender`, `target`, `status`, `targetNode`, `duplicate?` | Resultado de la entrega de fallback. |
 
 Además se usan los frames `ping`/`pong` de WebSocket para detectar enlaces muertos.
+
+### Mensajes por `RTCDataChannel`
+
+| `type` | Campos | Descripción |
+|---|---|---|
+| `chat` | `messageId`, `sender`, `text`, `timestamp` | Mensaje de texto P2P. |
+| `file-meta` | `transferId`, `name`, `size`, `mime`, `hash` | Metadatos e integridad del archivo. |
+| `file-chunk-meta` | `transferId`, `index`, `size` | Cabecera del chunk que sigue. |
+| `file-end` | `transferId` | Fin de la transferencia. |
+
+Los chunks binarios se envían como `ArrayBuffer` inmediatamente después de `file-chunk-meta`.
 
 ### Ejemplos
 
@@ -210,91 +417,23 @@ Mensaje de chat por WebSocket (fallback):
 | Archivo | Descripción |
 |---|---|
 | `package.json` | Dependencias (`express` y `ws`). |
-| `server/server.js` | Punto de entrada HTTP/WebSocket, rutas de control, heartbeat y ciclo de vida. |
+| `server/server.js` | Punto de entrada HTTP/HTTPS/WebSocket, rutas de control, heartbeat y ciclo de vida. |
 | `server/rooms.js` | Directorio de usuarios, presencia local y helpers de estado. |
-| `server/signaling.js` | Mensajería, señalización WebRTC y enlaces entre nodos. |
+| `server/signaling.js` | Mensajería, multicast, control de llamadas, señalización WebRTC y enlaces entre nodos. |
 | `Dockerfile` | Imagen `node:18-alpine`; copia `server/` y `public/`. |
 | `docker-compose.yml` | Contenedores `nodo-a` y `nodo-b`, puertos, `PEER_NODES` y healthchecks. |
-| `public/index.html` | Interfaz: directorio, destinatario, indicador P2P y chat. |
-| `public/styles.css` | Estilos responsive con Flexbox/Grid y puntos de estado P2P. |
-| `public/app.js` | Registro, presencia, WebRTC (Perfect Negotiation, `RTCDataChannel`), fallback WebSocket y reconexión del cliente. |
-
-## Requisitos
-
-- Docker Desktop o Docker Engine.
-- Docker Compose v2.
-- Un navegador con WebRTC (Chrome, Edge o Firefox actuales).
-- Node.js y npm (opcional, para `wscat`).
-
-## Ejecución
-
-Desde la raíz del proyecto:
-
-```bash
-docker compose up --build
-```
-
-En segundo plano:
-
-```bash
-docker compose up --build -d
-```
-
-Comprobar el estado:
-
-```bash
-docker compose ps
-```
-
-## Puertos y URLs
-
-| Nodo | Puerto interno | Puerto del host | Interfaz |
-|---|---|---|---|
-| `nodo-a` | 3000 | 3000 | `http://localhost:3000` o `https://localhost:3000` |
-| `nodo-b` | 3000 | 3001 | `http://localhost:3001` o `https://localhost:3001` |
-
-Para pruebas reproducibles se puede fijar el usuario y el destinatario por query string:
-
-- Alice: `http://localhost:3000/?user=alice&target=bob`
-- Bob: `http://localhost:3001/?user=bob&target=alice`
-
-El identificador también se guarda en `localStorage` y puede cambiarse con el botón ✎ de la barra superior.
-
-### HTTPS y acceso a cámara desde la LAN
-
-Desde la raíz del proyecto, crea certificados autofirmados para habilitar HTTPS. Si no existen ambos certificados, el servidor conserva HTTP y avisa que el acceso a la cámara desde celulares no estará disponible:
-
-```bash
-mkdir certs
-openssl genrsa -out certs/server.key 2048
-openssl req -new -key certs/server.key -out certs/server.csr
-openssl x509 -req -days 365 -in certs/server.csr -signkey certs/server.key -out certs/server.crt
-```
-
-Docker monta `./certs` como solo lectura en ambos nodos. Reconstruye y reinicia los servicios:
-
-```bash
-docker compose down
-docker compose up --build
-```
-
-En la PC, abre `https://localhost:3000` (o `https://localhost:3001`) y acepta la advertencia del certificado autofirmado. Desde un celular conectado a la misma LAN, abre `https://IP_DE_TU_PC:3000` o `https://IP_DE_TU_PC:3001`, acepta también la advertencia y concede permisos de cámara y micrófono. Puedes obtener la IP LAN con `ipconfig` en Windows.
-
-El cliente selecciona `wss://` automáticamente al abrir la página por HTTPS. Los clientes WebSocket entre nodos también usan `wss://` cuando ambos certificados están disponibles. Si necesitas rutas distintas a las predeterminadas, configura `TLS_KEY` y `TLS_CERT`; en Docker deben apuntar a archivos dentro del contenedor.
-
-El certificado es autofirmado y sirve para desarrollo en una red de confianza; no lo uses como certificado público. No compartas ni subas `certs/server.key`.
-
-## Uso de la interfaz
-
-1. Abrir Alice en `http://localhost:3000/?user=alice&target=bob`.
-2. Abrir Bob en `http://localhost:3001/?user=bob&target=alice`.
-3. La barra superior muestra el ID, el nodo, el estado de los enlaces (`Enlaces: nodo-b`) y el estado de la conexión.
-4. El panel **Directorio** lista los usuarios conectados y el nodo donde están; cada usuario muestra un punto con su estado P2P.
-5. Junto al selector de destinatario aparece `P2P: conectando…` y luego `P2P: conectado` cuando el `RTCDataChannel` abre.
-6. Escribir el mensaje y presionar **Enviar** o Enter. El mensaje propio muestra `enviado por RTCDataChannel` (P2P) o `enviado por WebSocket (fallback)`.
-7. Los mensajes recibidos de otro nodo indican su origen (`· nodo-a`).
-
-Los botones de llamada, colgar, mutear y cámara siguen deshabilitados: corresponden a fases posteriores (audio/video).
+| `public/index.html` | Interfaz: zona de video, directorio, chat, archivos y controles de llamada. |
+| `public/css/style.css` | Estilos responsive, grid de video, estados P2P y panel de archivos. |
+| `public/js/app.js` | Registro, presencia, UI de llamada, archivos, multiselección y conexión WebSocket. |
+| `public/js/webrtc.js` | `RTCPeerConnection` por par, Perfect Negotiation, `RTCDataChannel` y pistas. |
+| `public/js/signaling.js` | Señalización del cliente y aplicación de `offer`/`answer`/`candidate`. |
+| `public/js/chat.js` | Historial, envío P2P con fallback, multicast y acks. |
+| `public/js/fileTransfer.js` | Chunks, control de flujo, SHA-256 y reensamblaje. |
+| `public/js/media.js` | Captura de cámara/micrófono y utilidades de pistas. |
+| `docs/informe_investigacion_webrtc.md` | Informe de investigación. |
+| `docs/uml/*.mmd` | Diagramas de componentes, despliegue, estados y secuencias. |
+| `BITACORA.md` | Bitácora de desarrollo. |
+| `certs/` | Certificados TLS locales (no se versiona la clave privada). |
 
 ## Pruebas
 
@@ -328,33 +467,39 @@ No debe haber líneas nuevas para el mensaje enviado por P2P. En su lugar deben 
 [nodo-a] Señal candidate de alice reenviada a nodo-b para bob.
 ```
 
-En la consola del navegador de Alice se confirma el envío:
-
-```text
-[p2p] chat 8f14e45f... enviado por RTCDataChannel a bob.
-```
-
 ### 2. Fallback por WebSocket
 
-Para forzar el fallback, abrir la consola del navegador de Alice y ejecutar:
+El fallback es automático: se activa si el destinatario no está en el directorio, si el `RTCDataChannel` no abre en 10 s o si el envío falla. No hay un botón de la interfaz para forzarlo.
 
-```js
-closePeerConnection('bob');
-window.RTCPeerConnection = function () {
-  throw new Error('P2P deshabilitado para la prueba de fallback');
-};
-```
-
-Luego enviar un mensaje. Resultado esperado:
+Para observarlo de forma controlada, se puede bloquear el tráfico WebRTC del navegador (por ejemplo, con una extensión o una política que impida `RTCPeerConnection`) o usar un navegador sin soporte WebRTC. Resultado esperado:
 
 - Alice ve `enviado por WebSocket (fallback)` (en ámbar).
 - Bob recibe el mensaje por la ruta WebSocket normal.
 - En los logs de `nodo-a` aparece `"type":"chat"` y `reenviado a nodo-b`; en `nodo-b` aparece `peer-chat ... delivered`.
 - Al confirmarse el `chat-ack`, el estado pasa a `entregado · nodo-b (fallback)`.
 
-También se puede probar cerrando el `RTCDataChannel` sin bloquear `RTCPeerConnection`: el envío espera hasta 10 s a que reabra y, si no lo hace, usa WebSocket.
+### 3. Llamada de audio y video 1 a 1
 
-### 3. Cierre de una pestaña
+Con Alice y Bob conectados:
+
+1. En Alice, seleccionar solo a Bob y pulsar **Iniciar videollamada**.
+2. Aceptar la llamada en Bob y conceder permisos de cámara y micrófono.
+3. Verificar que ambos ven el video local y el remoto.
+4. Probar **Mutear**, **Apagar cámara** y **Colgar**.
+5. Repetir la llamada desde un tercer usuario mientras Alice y Bob están en llamada: debe responder `call-busy`.
+
+Si ambas pestañas están en el mismo equipo, usar auriculares o mutear un extremo para evitar eco.
+
+### 4. Transferencia de archivos
+
+1. Seleccionar uno o varios destinatarios en el directorio.
+2. Adjuntar uno o varios archivos con 📎 y enviar.
+3. Verificar la barra de progreso, la velocidad y el estado `verificado` con SHA-256.
+4. Descargar el archivo desde el enlace del panel de transferencias.
+5. Probar un archivo de más de 50 MiB: debe rechazarse con un mensaje de error.
+6. Probar multicast con dos destinatarios: cada uno recibe su propia transferencia; si uno falla, el otro continúa.
+
+### 5. Cierre de una pestaña
 
 Con Alice y Bob conectados por P2P, cerrar la pestaña de Bob. Resultado esperado:
 
@@ -363,7 +508,7 @@ Con Alice y Bob conectados por P2P, cerrar la pestaña de Bob. Resultado esperad
 - Los mapas `peerConnections`, `dataChannels` y `pendingCandidates` quedan vacíos en la consola de Alice.
 - Los nodos registran `Usuario "bob" desconectado` y actualizan `remoteUsers`.
 
-### 4. Dos clientes en el mismo nodo
+### 6. Dos clientes en el mismo nodo
 
 Abrir dos pestañas en `http://localhost:3000`:
 
@@ -378,7 +523,7 @@ curl http://localhost:3000/api/state
 
 Debe incluir `alice` y `carol` en `localUsers`.
 
-### 5. Presencia, reconexión y heartbeat
+### 7. Presencia, reconexión y heartbeat
 
 Detener `nodo-b`:
 
@@ -402,7 +547,7 @@ docker compose start nodo-b
 
 En pocos segundos los enlaces se restablecen (`attempts` vuelve a 0), `peer-hello` resincroniza el directorio y el chat P2P vuelve a funcionar sin reiniciar `nodo-a`.
 
-### 6. Destinatario desconectado
+### 8. Destinatario desconectado
 
 Con ambos nodos activos, escribir desde Alice a un usuario inexistente (`nadie`). El servidor responde:
 
@@ -417,9 +562,9 @@ Con ambos nodos activos, escribir desde Alice a un usuario inexistente (`nadie`)
 
 La interfaz muestra `no entregado · destinatario desconectado`.
 
-### 7. Prueba con `wscat` (opcional)
+### 9. Prueba con `wscat` (opcional)
 
-`wscat` sirve para probar la ruta de fallback y la señalización, no el `RTCDataChannel`.
+`wscat` sirve para probar la ruta de fallback y la señalización, no el `RTCDataChannel`, el audio/video ni los archivos.
 
 Instalar:
 
@@ -511,11 +656,17 @@ curl http://localhost:3000/health
 }
 ```
 
+Con HTTPS:
+
+```bash
+curl -k https://localhost:3000/health
+```
+
 ## Configuración
 
 | Variable | Valor por defecto | Descripción |
 |---|---|---|
-| `PORT` | `3000` | Puerto interno HTTP/WebSocket. |
+| `PORT` | `3000` | Puerto interno HTTP/HTTPS/WebSocket. |
 | `NODE_NAME` | `nodo-local` | Nombre del nodo. |
 | `TLS_KEY` | `./certs/server.key` | Ruta a la clave privada TLS; relativa al directorio de ejecución o absoluta. |
 | `TLS_CERT` | `./certs/server.crt` | Ruta al certificado TLS; relativa al directorio de ejecución o absoluta. |
@@ -530,50 +681,40 @@ curl http://localhost:3000/health
 
 El STUN está fijado en el cliente (`stun:stun.l.google.com:19302`). No hay servidor TURN en esta fase.
 
-### Ejecución local sin Docker (opcional)
-
-Para pruebas en una sola máquina con puertos distintos:
-
-```bash
-# Terminal 1
-PORT=4100 NODE_NAME=nodo-a PEER_URLS='nodo-b=ws://127.0.0.1:4200/peer' npm start
-
-# Terminal 2
-PORT=4200 NODE_NAME=nodo-b PEER_URLS='nodo-a=ws://127.0.0.1:4100/peer' npm start
-```
-
-En PowerShell, definir las variables con `$env:PORT='4100'`, etc.
-
 ## Problemas conocidos
 
-- `port is already allocated`: los puertos 3000 o 3001 están ocupados en el host.
-- `Enlaces: sin enlaces`: revisar que ambos contenedores estén activos y que `PEER_NODES` apunte al nombre correcto. Verificar con `docker compose logs`.
-- El indicador queda en `P2P: conectando…`: revisar la consola del navegador. Si no aparecen candidatos ICE, la red está bloqueando STUN/UDP; el chat seguirá funcionando por WebSocket (fallback).
-- Redes con NAT simétrico o cortafuegos restrictivo pueden impedir el P2P sin un servidor TURN (no incluido en esta fase).
-- Un mensaje de fallback queda en `timeout`: el nodo destino no respondió en 5 s; revisar los logs de ambos nodos.
-- El destinatario aparece en el directorio pero el envío falla: puede haber cambiado de nodo o desconectado entre la actualización de presencia y el envío; el servidor responde con `chat-error`.
-- Los identificadores distinguen mayúsculas y minúsculas y solo admiten letras, números, punto, guion y guion bajo.
+### Puertos y contenedores
 
-## Detener los servicios
+- **`port is already allocated`**: los puertos `3000` o `3001` están ocupados en el host. Detén el proceso que los usa o cambia el mapeo en `docker-compose.yml`.
+- **`docker-compose: command not found`**: este proyecto usa Compose v2 (`docker compose`, con espacio), no el binario antiguo `docker-compose`.
+- **Los contenedores arrancan pero no se ven entre sí**: revisar que `PEER_NODES` use los nombres de servicio (`nodo-b`, `nodo-a`) y no `localhost`. Verificar con `docker compose logs`.
 
-```bash
-docker compose down
-```
+### Conexión P2P y medios
 
-Para eliminar también la imagen local:
+- **`Enlaces: sin enlaces`**: revisar que ambos contenedores estén activos y que `PEER_NODES` apunte al nombre correcto.
+- **El indicador queda en `P2P: conectando…`**: revisar la consola del navegador. Si no aparecen candidatos ICE, la red está bloqueando STUN/UDP. 
+- **NAT simétrico o cortafuegos restrictivo**: pueden impedir el P2P sin un servidor TURN. Este proyecto no incluye TURN; es una limitación conocida.
+- **El audio/video no conecta pero el chat sí**: son canales distintos. El chat/archivos usan `RTCDataChannel`; los medios usan SRTP. Un bloqueo de UDP puede afectar a uno y no al otro.
+- **Eco o realimentación**: si las dos pestañas están en el mismo equipo, mutea un extremo.
 
-```bash
-docker compose down --rmi local
-```
+### Cámara, micrófono y HTTPS
 
-## Transferencia P2P de archivos
+- **`navigator.mediaDevices` es `undefined`**: la página no está en un contexto seguro. Usa `localhost` o HTTPS. En HTTP plano sobre una IP de LAN, la cámara y el micrófono quedan bloqueados por el navegador.
+- **Permiso denegado (`NotAllowedError`)**: conceder permisos de cámara/micrófono en el navegador y recargar.
+- **`NotFoundError`**: no se encontró cámara o micrófono.
+- **`NotReadableError`**: la cámara está en uso por otra aplicación.
+- **Advertencia de certificado autofirmado**: es esperada. Aceptar la excepción en el navegador. No usar este certificado en producción.
+- **Chrome bloquea la cámara en la LAN incluso tras aceptar el certificado**: documentado en la bitácora. Probar con Firefox o instalar un certificado de confianza. No es un fallo del código.
 
-Los archivos se envían directamente por el `RTCDataChannel` existente, sin pasar por el servidor. Cada transferencia usa chunks de 16 KiB, control de flujo por `bufferedAmount` y SHA-256 para comprobar la integridad. Se permiten archivos de hasta 50 MB por archivo. El multicast usa un `transferId` independiente por archivo y destinatario; un fallo con un peer no detiene los demás.
+### Chat, archivos e identificadores
 
-El historial del chat persiste únicamente los metadatos de la transferencia (nombre, tamaño, dirección, resultado y destinatarios). El `Blob` y el enlace temporal de descarga no se guardan en `localStorage`, así que tras recargar permanece el registro, pero el archivo debe descargarse antes de cerrar o recargar la página.
+- **Un mensaje de fallback queda en `timeout`**: el nodo destino no respondió en 5 s; revisar los logs de ambos nodos.
+- **El destinatario aparece en el directorio pero el envío falla**: puede haber cambiado de nodo o desconectado entre la actualización de presencia y el envío; el servidor responde con `chat-error`.
+- **Los identificadores distinguen mayúsculas y minúsculas** y solo admiten letras, números, punto, guion y guion bajo (máximo 64 caracteres).
+- **ID duplicado**: el servidor rechaza el registro con `duplicate-user-id`; elegir otro identificador.
+- **Archivo mayor de 50 MiB**: se rechaza. El límite es por archivo.
+- **La descarga desaparece al recargar**: el `Blob` no se guarda en `localStorage`; solo se conservan los metadatos. Descargar antes de cerrar o recargar.
+- **El historial no se comparte entre `localhost:3000` y `localhost:3001`**: son orígenes distintos y cada uno tiene su propio `localStorage`.
+- **`wscat` no reproduce audio/video ni archivos**: solo sirve para señalización y chat de fallback.
 
-## Alcance de esta fase
-
-**Incluido:** chat por `RTCDataChannel` con Perfect Negotiation, multicast de texto, transferencia P2P de archivos con multicast, señalización WebRTC por WebSocket (`offer`/`answer`/`candidate`), reenvío de señalización entre nodos (`peer-signal`), fallback de chat por WebSocket, dos nodos independientes, registro distribuido, presencia sincronizada, enrutamiento dirigido por `target`, confirmaciones y errores de entrega, deduplicación, heartbeat y reconexión automática.
-
-**No incluido todavía:** autenticación con contraseñas y servidor TURN.
+**No incluido:** autenticación con contraseñas, servidor TURN y persistencia de archivos en el servidor.
