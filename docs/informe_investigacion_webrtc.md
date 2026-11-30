@@ -336,21 +336,23 @@ El prototipo navegable de la interfaz, actualmente sujeto a modificaciones duran
 
 #### 7.1. Modelo UML de Componentes y Dependencias entre Módulos
 
-La arquitectura se especifica con un **Diagrama de Componentes UML** de dos subsistemas: Servidor de Señalización (contenedor Docker) y Cliente Web (navegador) [4].
+La arquitectura se especifica con un **Diagrama de Componentes UML** de dos subsistemas: Servidor de Señalización (contenedor Docker) y Cliente Web (navegador) [4]. El diagrama refleja la implementación final, no el diseño inicial: incorpora la máquina de estados de llamada, la gestión de salas para llamadas grupales y el módulo de compartición de pantalla.
 
 Componentes del servidor:
 
-- `SignalingServer`: componente central Node.js/Express para conexiones HTTP/WebSocket.
-- `WebSocketHandler`: handshake HTTP Upgrade (RFC 6455) y pool de sockets activos [14].
-- `RoomManager`: registro de clientes, gestión de `roomId` y enrutamiento dirigido entre `nodo_alfa` y `nodo_beta` [4].
+- `SignalingServer`: componente central Node.js/Express para conexiones HTTP/WebSocket, endpoints de control (`/health`, `/api/state`) y ciclo de vida del proceso.
+- `WebSocketHandler`: handshake HTTP Upgrade (RFC 6455), pool de sockets de cliente (`/`) y de nodo (`/peer`), registro, presencia y enrutamiento dirigido [14].
+- `RoomManager`: registro real de salas en memoria (`Map<roomId, { participants, createdBy, createdAt }>`) con `createRoom`, `joinRoom`, `leaveRoom`, `destroyRoom` y `roomParticipants`. Se activa **solo para llamadas grupales de 3 o más participantes**; el 1 a 1 no crea sala ni expone `roomId` al usuario. Cuando la sala queda vacía o con un solo participante, `leaveRoom`/`destroyRoom` la eliminan y el servidor notifica `room-participant-left` y `room-destroyed`.
 
 Componentes del cliente:
 
-- `MediaManager`: encapsula `navigator.mediaDevices` y `getUserMedia()` [16].
-- `SignalingClient`: conexión WebSocket y envío/recepción JSON de ofertas, respuestas y candidatos [4].
-- `PeerConnectionManager`: gestiona `RTCPeerConnection`: negociación SDP, `addTrack`, recolección de candidatos ICE y estado de conexión [9].
+- `MediaManager`: encapsula `navigator.mediaDevices`, `getUserMedia()` [16], [25], `getDisplayMedia()`, utilidades de pistas y `onScreenEnded`.
+- `SignalingClient`: conexión WebSocket y envío/recepción JSON de ofertas, respuestas, candidatos y mensajes de control de llamada [4].
+- `PeerConnectionManager`: gestiona una `RTCPeerConnection` por par, Perfect Negotiation, `addTrack`, `replaceVideoTrack`, `ontrack`, negociación SDP y estado de conexión [9], [23].
 - `DataChannelManager`: crea y manipula el `RTCDataChannel` para chat en modo fiable y ordenado [13].
-- `FileTransferManager`: fragmentación en chunks de 16 KB, control de flujo con `bufferedAmount`/`bufferedAmountLowThreshold`, reensamblaje en `Blob` y verificación SHA-256 con `crypto.subtle.digest` [4], [13].
+- `FileTransferManager`: fragmentación en chunks de 16 KiB, control de flujo con `bufferedAmount`/`bufferedAmountLowThreshold`, reensamblaje en `Blob` y verificación SHA-256 con `crypto.subtle.digest` [4], [13].
+- `CallStateManager`: máquina de estados de llamada (`idle`, `calling`, `ringing`, `in-call`) que gestiona invitaciones, aceptación, rechazo, ocupado y colgado. Para el 1 a 1 mantiene un único `activePeer`; para el grupo coordina `activeRoom`, la lista de participantes y la promoción de una llamada 1 a 1 a sala.
+- `ScreenShareManager`: captura con `getDisplayMedia`, sustitución de la pista de video con `replaceTrack`, restauración de la cámara al recibir `onended` y política de un solo compartidor (`remoteScreenSharer`).
 
 ```mermaid
 classDiagram
@@ -360,16 +362,21 @@ namespace ServidorSenalizacion {
     class SignalingServer {
         +start(port)
         +onConnection(ws)
+        +health()
     }
     class WebSocketHandler {
         +handshake(req)
-        +broadcast(msg)
+        +registerUser(userId)
+        +routeSignal(sender, target, msg)
+        +broadcastPresence()
     }
     class RoomManager {
-        -Map~roomId, Set~clients~~ rooms
-        +joinRoom(client, roomId)
-        +leaveRoom(client)
-        +routeMessage(sender, target, msg)
+        -Map rooms
+        +createRoom(roomId, createdBy)
+        +joinRoom(roomId, userId)
+        +leaveRoom(roomId, userId)
+        +destroyRoom(roomId)
+        +roomParticipants(roomId)
     }
 }
 
@@ -377,6 +384,8 @@ namespace ClienteWeb {
     class MediaManager {
         +getUserMedia()
         +getDisplayMedia()
+        +getScreenTrack(stream)
+        +onScreenEnded(track, callback)
     }
     class SignalingClient {
         +connect(url)
@@ -388,6 +397,8 @@ namespace ClienteWeb {
         +createOffer()
         +createAnswer()
         +addIceCandidate(candidate)
+        +addLocalTracks(target, stream)
+        +replaceVideoTrack(target, track)
     }
     class DataChannelManager {
         +RTCDataChannel channel
@@ -395,19 +406,39 @@ namespace ClienteWeb {
         +onMessage(callback)
     }
     class FileTransferManager {
-        +sendFile(file)
+        +sendFile(file, target)
         +onChunk(chunk)
         +verifyHash(hash)
+    }
+    class CallStateManager {
+        -Map callStates
+        +startCall(target)
+        +onInvite(from)
+        +acceptCall()
+        +rejectCall()
+        +hangup()
+    }
+    class ScreenShareManager {
+        +startScreenShare()
+        +stopScreenShare()
+        +onTrackEnded()
     }
 }
 
 SignalingServer --> WebSocketHandler : usa
-WebSocketHandler --> RoomManager : delega
+WebSocketHandler --> RoomManager : delega salas 3+
 SignalingClient --> PeerConnectionManager : señalización
+SignalingClient --> CallStateManager : control de llamada
 PeerConnectionManager --> DataChannelManager : crea canal
 DataChannelManager --> FileTransferManager : transfiere
 MediaManager --> PeerConnectionManager : addTrack()
+CallStateManager --> PeerConnectionManager : crea/cierra PC
+ScreenShareManager --> MediaManager : getDisplayMedia()
+ScreenShareManager --> PeerConnectionManager : replaceVideoTrack()
+SignalingClient ..> RoomManager : room-create / room-join (3+)
 ```
+
+La arquitectura evolucionó durante la implementación. Se añadió una máquina de estados de llamada para gestionar invitación/aceptación/rechazo/colgado, y un `RoomManager` que solo se activa para llamadas grupales, preservando el flujo simplificado para 1 a 1. El 1 a 1 conserva un único `activePeer` y una `RTCPeerConnection`; la sala aparece únicamente cuando hay tres o más participantes, y una llamada 1 a 1 puede promoverse a grupal sin reiniciar los medios.
 
 #### 7.2. Modelo UML de Despliegue en Nodos Virtualizados con Docker
 
@@ -415,16 +446,16 @@ La topología se formaliza mediante un **Diagrama de Despliegue UML** que ilustr
 
 **Entorno físico anfitrión:** hardware/Host OS con Docker Engine; navegadores web (Cliente A y B) en el SO anfitrión accediendo a las interfaces servidas por los nodos.
 
-**Entorno virtualizado Docker:** dos contenedores independientes conectados a una red bridge personalizada `webrtc_net` [6]:
+**Entorno virtualizado Docker:** dos contenedores independientes (`nodo-a` y `nodo-b`) construidos a partir de la misma imagen y conectados por la red bridge que Docker Compose crea por defecto (`webrtc_messenger_default`) [6], [20]:
 
-1. **Nodo 1 (`nodo_alfa`):** imagen `mensajero-webrtc:latest`, IP virtual dinámica (ej. `172.20.0.2`), puerto interno `3000` (`EXPOSE 3000`), publicado como `ports: ["3001:3000"]` [7].
-2. **Nodo 2 (`nodo_beta`):** segunda instancia de la misma imagen, IP dinámica (ej. `172.20.0.3`), puerto interno `3000`, publicado como `ports: ["3002:3000"]` [7].
+1. **Nodo 1 (`nodo-a`):** imagen construida por `docker compose`, IP virtual dinámica asignada por la red bridge, puerto interno `3000` (`EXPOSE 3000`), publicado como `ports: ["3000:3000"]` [7], [21].
+2. **Nodo 2 (`nodo-b`):** segunda instancia de la misma imagen, IP dinámica, puerto interno `3000`, publicado como `ports: ["3001:3000"]` [7], [21].
 
 **Protocolos y puertos de conexión:**
 
-- **Servidor-cliente (HTTP/WebSocket):** Cliente A en `http://localhost:3001` con WebSocket `ws://localhost:3001/signaling`; Cliente B en `http://localhost:3002` con `ws://localhost:3002/signaling`.
-- **Inter-nodo (WebSocket relay):** los contenedores se comunican por `webrtc_net` resolviendo nombres vía DNS interno de Docker (`ws://nodo_beta:3000/peer-signaling`) [6].
-- **P2P de medios y datos (SRTP/SCTP sobre UDP):** completada la señalización, audio, video y datos fluyen directamente cifrados sobre puertos UDP dinámicos negociados por ICE [9].
+- **Servidor-cliente (HTTP/WebSocket):** Cliente A en `http://localhost:3000` con WebSocket `ws://localhost:3000/`; Cliente B en `http://localhost:3001` con `ws://localhost:3001/`. El WebSocket del cliente se conecta a la raíz del mismo origen, no a una ruta `/signaling` separada.
+- **Inter-nodo (WebSocket relay):** los contenedores se comunican por la red bridge resolviendo nombres vía DNS interno de Docker (`ws://nodo-b:3000/peer` y `ws://nodo-a:3000/peer`) [6]. El enlace se identifica con `?node=<nombre>` y transporta presencia, señalización, chat de fallback y mensajes de sala (`peer-room`).
+- **P2P de medios y datos (SRTP/SCTP sobre UDP):** completada la señalización, audio, video y datos fluyen directamente cifrados sobre puertos UDP dinámicos negociados por ICE [9]; no usan los puertos `3000`/`3001`.
 
 ```mermaid
 flowchart TB
@@ -432,25 +463,25 @@ subgraph HOST["Equipo Anfitrión (Host OS)"]
     direction TB
 
     subgraph BROWSERS["Navegadores Web"]
-        CA["Cliente A\nhttp://localhost:3001"]
-        CB["Cliente B\nhttp://localhost:3002"]
+        CA["Cliente A\nhttp://localhost:3000"]
+        CB["Cliente B\nhttp://localhost:3001"]
     end
 
     subgraph DOCKER["Docker Engine + Docker Compose"]
         direction LR
-        subgraph NET["Red bridge: webrtc_net"]
+        subgraph NET["Red bridge por defecto: webrtc_messenger_default"]
             direction TB
-            NA["nodo_alfa\nContenedor\nIP: 172.20.0.2\nPuerto interno: 3000\nEXPOSE 3000"]
-            NB["nodo_beta\nContenedor\nIP: 172.20.0.3\nPuerto interno: 3000\nEXPOSE 3000"]
-            NA <-->|"ws://nodo_beta:3000/peer-signaling\n(Señalización inter-nodo)"| NB
+            NA["nodo-a\nContenedor\nIP dinámica\nPuerto interno: 3000\nEXPOSE 3000"]
+            NB["nodo-b\nContenedor\nIP dinámica\nPuerto interno: 3000\nEXPOSE 3000"]
+            NA <-->|"ws://nodo-b:3000/peer\n(Señalización, presencia y salas)"| NB
         end
 
-        NA -.->|"PUBLISH 3001:3000"| PORT_A["Puerto host: 3001"]
-        NB -.->|"PUBLISH 3002:3000"| PORT_B["Puerto host: 3002"]
+        NA -.->|"PUBLISH 3000:3000"| PORT_A["Puerto host: 3000"]
+        NB -.->|"PUBLISH 3001:3000"| PORT_B["Puerto host: 3001"]
     end
 
-    CA -->|"HTTP / WebSocket\nws://localhost:3001/signaling"| PORT_A
-    CB -->|"HTTP / WebSocket\nws://localhost:3002/signaling"| PORT_B
+    CA -->|"HTTP / WebSocket\nws://localhost:3000/"| PORT_A
+    CB -->|"HTTP / WebSocket\nws://localhost:3001/"| PORT_B
 
     CA <-.->|"WebRTC P2P\nSRTP / SCTP sobre UDP\n(puertos dinámicos ICE)"| CB
 end
@@ -458,60 +489,165 @@ end
 
 #### 7.3. Diagramas UML de Funcionamiento: Secuencia y Estados
 
-##### 1. Secuencia: Inicio de Videollamada (Señalización, Offer, Answer y Trickle ICE)
+##### 1. Secuencia: Llamada 1 a 1 con control de llamada
 
-1. **Captura:** A invoca `getUserMedia()` y asocia las pistas con `addTrack()` [16].
-2. **Oferta:** A ejecuta `createOffer()` y `setLocalDescription(offer)`; estado `have-local-offer` [8].
-3. **Envío:** A envía `type: offer` por WebSocket al Servidor A, que lo retransmite al Servidor B y este al Cliente B [4].
-4. **Respuesta en B:** B aplica `setRemoteDescription(offer)` (`have-remote-offer`), genera `createAnswer()` y aplica `setLocalDescription(answer)` (`stable`) [8].
-5. **Retorno:** B envía `type: answer` a A.
-6. **Consolidación:** A aplica `setRemoteDescription(answer)`; estado `stable`.
-7. **Trickle ICE:** en paralelo, ambos clientes envían sus candidatos (host, srflx vía STUN, relay vía TURN) por WebSocket y los aplican con `addIceCandidate(candidate)` [9]; completadas las comprobaciones, se establece la sesión P2P [9].
+La llamada 1 a 1 no crea sala. El cliente usa `CallStateManager` con un único `activePeer` y los mensajes de control `call-invite`, `call-accept`, `call-reject`, `call-busy` y `call-hangup`. El receptor **no captura medios, no crea la `RTCPeerConnection` y no recibe video** hasta que pulsa **Aceptar**.
+
+1. **Invitación:** A captura cámara y micrófono con `getUserMedia()` para la vista previa local, pero aún no negocia SDP. Envía `call-invite` a B por WebSocket.
+2. **Timbre:** B recibe `call-invite`, pasa a estado `ringing` y muestra la invitación. No llama a `getUserMedia`, no crea `RTCPeerConnection` y no añade pistas.
+3. **Aceptación:** si B acepta, captura sus medios y envía `call-accept`. Si rechaza, envía `call-reject`; si ya está en otra llamada, `call-busy`.
+4. **Negociación:** al recibir `call-accept`, A pasa a `in-call`, crea la `RTCPeerConnection`, añade sus pistas con `addTrack()` y genera la oferta. B hace lo mismo al recibir la oferta y responde con `answer`.
+5. **Trickle ICE:** ambos intercambian candidatos por WebSocket y los aplican con `addIceCandidate()` [22].
+6. **Medios:** solo entonces se establece el flujo SRTP directo A↔B. El servidor de señalización nunca ve audio ni video.
+7. **Colgado:** cualquiera de los dos envía `call-hangup`; ambos cierran la `RTCPeerConnection`, detienen las pistas y vuelven a `idle`.
 
 ```mermaid
 sequenceDiagram
 autonumber
-participant A as Cliente A
-participant SA as Servidor Señalización A
-participant SB as Servidor Señalización B
-participant B as Cliente B
+participant A as Cliente A (invitador)
+participant SA as Servidor Señalización
+participant B as Cliente B (invitado)
 
-Note over A,B: Fase 1: Captura y Oferta SDP
-A->>A: getUserMedia() + addTrack()
-A->>A: createOffer() + setLocalDescription()
-A->>SA: JSON {type: "offer", sdp: ...}
-SA->>SB: Reenvío inter-nodo (Fase 3)
-SB->>B: JSON {type: "offer", sdp: ...}
-B->>B: setRemoteDescription(offer)
-B->>B: createAnswer() + setLocalDescription()
+Note over A,B: Fase 1: Invitación (sin medios en B)
+A->>A: getUserMedia() + vista previa local
+A->>SA: {type: "call-invite", target: "B"}
+SA->>B: {type: "call-invite", sender: "A"}
+Note over B: Estado ringing
+B->>B: Sin getUserMedia, sin PC, sin tracks
 
-Note over A,B: Fase 2: Respuesta SDP
-B->>SB: JSON {type: "answer", sdp: ...}
-SB->>SA: Reenvío inter-nodo (Fase 3)
-SA->>A: JSON {type: "answer", sdp: ...}
-A->>A: setRemoteDescription(answer)
+Note over A,B: Fase 2: Aceptación o rechazo
+alt B acepta
+    B->>B: getUserMedia()
+    B->>SA: {type: "call-accept", target: "A"}
+    SA->>A: {type: "call-accept", sender: "B"}
+    Note over A: Estado in-call
+    A->>A: ensurePeerConnection() + addTrack()
+    A->>SA: {type: "offer", sdp: ...}
+    SA->>B: {type: "offer", sdp: ...}
+    B->>B: setRemoteDescription(offer) + addTrack()
+    B->>SA: {type: "answer", sdp: ...}
+    SA->>A: {type: "answer", sdp: ...}
+    A->>A: setRemoteDescription(answer)
+    par Trickle ICE
+        A->>SA: `candidate` (ICE)
+        SA->>B: `candidate` (ICE)
+    and
+        B->>SA: `candidate` (ICE)
+        SA->>A: `candidate` (ICE)
+    end
+    Note over A,B: ICE completa
+    A-->>B: SRTP (audio/video)
+    B-->>A: SRTP (audio/video)
+else B rechaza
+    B->>SA: {type: "call-reject", reason: "declined"}
+    SA->>A: {type: "call-reject"}
+    Note over A: Vuelve a Idle
+else B está ocupado
+    B->>SA: {type: "call-busy"}
+    SA->>A: {type: "call-busy"}
+    Note over A: Vuelve a Idle
+end
 
-Note over A,B: Fase 3: Trickle ICE (paralelo)
-A->>SA: JSON {type: "candidate", candidate: ...}
-SA->>SB: Reenvío
-SB->>B: JSON {type: "candidate", candidate: ...}
-B->>B: addIceCandidate(candidate)
-B->>SB: JSON {type: "candidate", candidate: ...}
-SB->>SA: Reenvío
-SA->>A: JSON {type: "candidate", candidate: ...}
-A->>A: addIceCandidate(candidate)
-
-Note over A,B: Fase 4: Conexión P2P establecida
-A-->>B: Flujo SRTP (audio/video) directo
-B-->>A: Flujo SRTP (audio/video) directo
+Note over A,B: Fase 3: Fin de llamada
+A->>SA: {type: "call-hangup", target: "B"}
+SA->>B: {type: "call-hangup", sender: "A"}
+A->>A: close() + stop tracks
+B->>B: close() + stop tracks
 ```
 
-##### 2. Secuencia: Transferencia de Archivo por Fragmentos (Chunks)
+##### 2. Secuencia: Llamada grupal (mesh) con invitación
 
-1. **Metadatos:** el emisor lee `name`, `size`, `type`, calcula el SHA-256 del archivo y envía los metadatos por el canal fiable y ordenado [4].
-2. **Fragmentación:** se lee el archivo con `FileReader` o `file.slice()` en chunks de 16 KB [4].
-3. **Bucle de envío con control de flujo:** el emisor llama a `send(chunkBuffer)`; si `bufferedAmount > bufferedAmountLowThreshold` (ej. 64 KB), pausa y espera el evento `onbufferedamountlow` para reanudarse [13].
-4. **Reensamblaje y verificación:** el receptor acumula los `ArrayBuffer`, crea el `Blob`, calcula su SHA-256 y lo compara con el enviado en los metadatos; si coinciden, habilita la descarga [4].
+Cuando hay tres o más participantes, el cliente crea una sala con `room-create` y el servidor la registra en `RoomManager`. La invitación viaja como `room-invite`; el invitado acepta con `room-join` y el servidor responde `room-joined` con la lista de participantes. A partir de ahí, cada par mantiene su propia `RTCPeerConnection` (mesh).
+
+1. **Sala existente:** c1 y c2 ya están en llamada (1 a 1 promovido a sala). 
+2. **Invitación:** c1 envía `room-invite` con `roomId`, `owner` y `targets: [c3]`. El servidor valida que c1 pertenece a la sala y entrega la invitación a c3.
+3. **Aceptación:** c3 pulsa **Aceptar**, captura sus medios y envía `room-join` dirigido al `owner`.
+4. **Alta en la sala:** el servidor ejecuta `joinRoom(roomId, c3)`, responde a c3 con `room-joined` (participantes `[c1, c2, c3]`) y notifica a los participantes previos con `room-participant-joined` (`userId: c3`).
+5. **Tracks desde c3:** c3 recorre la lista de `room-joined` y llama `addRoomPeer()` por cada participante: crea una `RTCPeerConnection` por par, añade sus pistas y negocia.
+6. **Tracks hacia c3:** c1 y c2 reciben `room-participant-joined`, llaman `addRoomPeer(c3)` y añaden sus pistas. Perfect Negotiation resuelve la colisión si ambos lados ofertan a la vez.
+7. **Mesh completo:** quedan tres conexiones directas c1↔c2, c1↔c3 y c2↔c3. No hay servidor de medios.
+8. **Salida:** al colgar, el cliente envía `room-leave`; el servidor notifica `room-participant-left` y destruye la sala si queda un solo participante.
+
+```mermaid
+sequenceDiagram
+autonumber
+participant C1 as c1 (anfitrión)
+participant S as Servidor Señalización
+participant C2 as c2
+participant C3 as c3 (invitado)
+
+Note over C1,C2: Llamada 1 a 1 o sala ya activa
+C1-->>C2: SRTP (PC c1-c2 existente)
+C2-->>C1: SRTP (PC c1-c2 existente)
+
+Note over C1,C3: Fase 1: Invitación a la sala
+C1->>S: {type: "room-invite", roomId, owner: c1, targets: [c3]}
+S->>C3: {type: "room-invite", roomId, sender: c1, participants: [c1, c2]}
+Note over C3: Muestra invitación (aún sin tracks)
+
+Note over C1,C3: Fase 2: Aceptación y alta en la sala
+C3->>C3: getUserMedia()
+C3->>S: {type: "room-join", roomId, target: c1}
+S->>S: joinRoom(roomId, c3)
+S->>C3: {type: "room-joined", participants: [c1, c2, c3]}
+S->>C1: {type: "room-participant-joined", userId: c3}
+S->>C2: {type: "room-participant-joined", userId: c3}
+
+Note over C1,C3: Fase 3: Tracks en ambos sentidos
+C3->>C1: offer + addTrack() (PC c3-c1)
+C1->>C3: answer
+C3->>C2: offer + addTrack() (PC c3-c2)
+C2->>C3: answer
+C1->>C3: offer + addTrack() (PC c1-c3)
+C3->>C1: answer
+C2->>C3: offer + addTrack() (PC c2-c3)
+C3->>C2: answer
+
+Note over C1,C3: Fase 4: Mesh completo
+C1-->>C2: SRTP
+C2-->>C1: SRTP
+C1-->>C3: SRTP
+C3-->>C1: SRTP
+C2-->>C3: SRTP
+C3-->>C2: SRTP
+```
+
+##### 3. Diagrama de estados de la llamada
+
+`CallStateManager` modela el ciclo de vida de una llamada desde la perspectiva de un cliente. `Calling` es el estado del invitador; `Ringing` es el estado del invitado. La transición a `InCall` solo ocurre después de `call-accept` (o de `room-join` en una llamada grupal), nunca al recibir la invitación.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+
+    Idle --> Calling: startCall() + call-invite
+    Calling --> InCall: call-accept recibido
+    Calling --> Idle: call-reject / call-busy / cancelar
+
+    Idle --> Ringing: call-invite recibido
+    Ringing --> InCall: acceptCall() + call-accept
+    Ringing --> Idle: rejectCall() / call-hangup remoto
+
+    InCall --> Idle: hangup / call-hangup remoto / fallo ICE
+    InCall --> InCall: room-invite + room-join (mesh)
+
+    note right of Ringing
+        Sin getUserMedia ni tracks
+        hasta que el usuario acepta
+    end note
+    note right of InCall
+        1 a 1: una PC y activePeer
+        Grupal: una PC por par (mesh)
+    end note
+```
+
+##### 4. Secuencia: Transferencia de archivo por fragmentos (chunks)
+
+1. **Metadatos:** el emisor calcula el SHA-256 del archivo y envía `file-meta` por el canal fiable y ordenado con `transferId`, `name`, `size`, `mime` y `hash`. El `transferId` es único por archivo y destinatario, de modo que el multicast mantiene una transferencia independiente por par.
+2. **Fragmentación:** el archivo se lee con `file.slice(offset, offset + 16384)` en chunks de **16 KiB**.
+3. **Cabecera y binario:** antes de cada chunk se envía `file-chunk-meta` (`transferId`, `index`, `size`) y a continuación el `ArrayBuffer` binario. El receptor usa la cabecera para asociar el binario a la transferencia correcta.
+4. **Control de flujo:** si `bufferedAmount > bufferedAmountLowThreshold` (64 KiB), el emisor pausa y espera el evento `bufferedamountlow` para reanudar [13].
+5. **Fin y verificación:** al terminar se envía `file-end`; el receptor reensambla el `Blob`, comprueba el tamaño y el SHA-256. Si coincide, habilita la descarga. El límite es de **50 MiB por archivo**.
 
 ```mermaid
 sequenceDiagram
@@ -522,37 +658,39 @@ participant R as Receptor
 
 Note over E,R: Fase 1: Metadatos e integridad
 E->>E: Calcular SHA-256 del archivo
-E->>DC: JSON {type: "file-meta", name, size, hash}
-DC->>R: Metadatos recibidos
-R->>R: Preparar buffer de recepción
+E->>DC: {type: "file-meta", transferId, name, size, mime, hash}
+DC->>R: Metadatos
+R->>R: Crear buffer para transferId
 
-Note over E,R: Fase 2: Envío de chunks con control de flujo
+Note over E,R: Fase 2: Chunks de 16 KiB con control de flujo
 loop Mientras queden chunks
     E->>E: file.slice(offset, offset + 16384)
-    E->>DC: send(chunkBuffer) [16 KB]
-    DC->>R: onmessage(ArrayBuffer)
-    R->>R: Acumular chunk en array
-    alt bufferedAmount > bufferedAmountLowThreshold
+    E->>DC: {type: "file-chunk-meta", transferId, index, size}
+    E->>DC: ArrayBuffer (16 KiB)
+    DC->>R: Cabecera + binario
+    R->>R: Asociar y acumular chunk
+    alt bufferedAmount > 65536
         E->>E: Pausar envío
-        Note over E: Esperar evento onbufferedamountlow
         DC-->>E: bufferedamountlow
         E->>E: Reanudar envío
     end
 end
 
-Note over E,R: Fase 3: Reensamblaje y verificación
+Note over E,R: Fase 3: Fin, reensamblaje y verificación
+E->>DC: {type: "file-end", transferId}
+DC->>R: Fin de transferencia
 R->>R: Concatenar chunks en Blob
-R->>R: Calcular SHA-256 del Blob
+R->>R: Verificar tamaño y SHA-256
 alt Hash coincide
     R->>R: Archivo íntegro → habilitar descarga
 else Hash no coincide
-    R->>R: Error de integridad → solicitar reenvío
+    R->>R: Error de integridad
 end
 ```
 
-##### 3. Diagrama de Estados de la Conexión WebRTC
+##### 5. Diagrama de Estados de la Conexión WebRTC
 
-`RTCPeerConnection` recorre máquinas de estado formales [8]: señalización (`stable` -&gt; `have-local-offer`/`have-remote-offer` -&gt; `stable`) y conexión (`new` -&gt; `connecting` -&gt; `connected` -&gt; `disconnected`/`failed`/`closed`).
+Cada `RTCPeerConnection` de la malla recorre esta máquina de estados de forma independiente. `RTCPeerConnection` recorre máquinas de estado formales [8]: señalización (`stable` -&gt; `have-local-offer`/`have-remote-offer` -&gt; `stable`) y conexión (`new` -&gt; `connecting` -&gt; `connected` -&gt; `disconnected`/`failed`/`closed`).
 
 ```mermaid
 stateDiagram-v2
@@ -591,14 +729,24 @@ end note
 | **Servidor Señalización**  | Node.js + Express + `ws` | Python + FastAPI       | Procesamiento asíncrono no bloqueante en V8 y coincidencia de lenguaje JS cliente-servidor [4]       |
 | **Interfaz Cliente**       | Vanilla JS + HTML5       | React / Vue SPA        | Cero herramientas de build, tamaño mínimo de bundle y control directo de elementos `<video>` DOM [4] |
 | **Protocolo Señalización** | WebSocket (RFC 6455)     | HTTP Polling / SSE     | Canal full-duplex bidireccional persistente sobre un único socket TCP sin overhead HTTP [15]         |
-| **Transporte de Archivos** | RTCDataChannel (SCTP)    | HTTP Upload a Servidor | Comunicación P2P directa sin sobrecargar el servidor central ni duplicar el ancho de banda [13]      |
+| **Transporte de Archivos** | RTCDataChannel (SCTP)    | HTTP Upload a Servidor | Chunks de 16 KiB, control de flujo (`bufferedAmount`), SHA-256 y verificación de integridad; comunicación P2P sin subir el archivo al servidor [13] |
+| **Topología grupal**       | Mesh P2P (3–4 participantes) | SFU / MCU           | Sin servidor de medios, reutiliza la infraestructura de señalización existente y mantiene el cifrado extremo a extremo; el uplink y la CPU crecen con \(N-1\), aceptable en el laboratorio [4], [17] |
+| **Llamada 1 a 1 vs grupal** | Máquina de estados simple para 1 a 1 + `RoomManager` para 3+ | Una sala única para todos los casos | El 1 a 1 conserva un `activePeer` y una sola `RTCPeerConnection`, sin `roomId` visible; la sala y el mesh solo se activan cuando aparece un tercer participante, y el 1 a 1 puede promoverse a grupal [4] |
+| **Compartir pantalla**     | `replaceTrack()`          | `addTrack()`           | Sin renegociación SDP, un solo flujo de video y menor ancho de banda; la cámara se restaura al recibir `onended` y se aplica una política de un solo compartidor [8], [19] |
+
+Las decisiones anteriores se validaron contra el código final. La malla se limita a 3–4 participantes porque el uplink y la CPU crecen con \(N-1\); el 1 a 1 conserva la máquina de estados simple y solo crea sala cuando se invita a un tercero; y compartir pantalla usa `replaceTrack` para no renegociar SDP ni duplicar el flujo de video. La transferencia de archivos mantiene el `RTCDataChannel` con chunks de 16 KiB, control de flujo y SHA-256, sin subir el archivo al servidor. Los códecs obligatorios de video y audio considerados en la negociación se documentan en [23] y [24].
 
 
 #### 7.5. Análisis de Riesgos de Ingeniería y Estrategias de Mitigación
 
-1. **Bloqueo de cámara/micrófono por falta de contexto seguro.** *Diagnóstico:* abrir la interfaz por IP privada (ej. `http://192.168.1.100:3001`) desactiva `navigator.mediaDevices` al no ser HTTPS ni `localhost` [16]. *Mitigación:* usar `http://localhost:3001` y `http://localhost:3002`, o certificados TLS autofirmados para acceso HTTPS.
-2. **Desbordamiento de RAM por transferencia descontrolada de archivos.** *Diagnóstico:* enviar 20 MB en un bucle síncrono sin verificar la cola satura la memoria y colapsa la pestaña [13]. *Mitigación:* chunks de 16 KB y control de flujo con `bufferedAmountLowThreshold` y `onbufferedamountlow` [13].
+1. **Bloqueo de cámara/micrófono por falta de contexto seguro.** *Diagnóstico:* abrir la interfaz por IP privada (ej. `http://192.168.1.100:3000`) desactiva `navigator.mediaDevices` al no ser HTTPS ni `localhost` [16]. *Mitigación:* usar `http://localhost:3000` y `http://localhost:3001`, o certificados TLS autofirmados para acceso HTTPS.
+2. **Desbordamiento de RAM por transferencia descontrolada de archivos.** *Diagnóstico:* enviar 20 MB en un bucle síncrono sin verificar la cola satura la memoria y colapsa la pestaña [13]. *Mitigación:* chunks de 16 KiB y control de flujo con `bufferedAmountLowThreshold` y `onbufferedamountlow` [13].
 3. **Fallo de descubrimiento P2P por aislamiento de red Docker.** *Diagnóstico:* el NAT interno de las redes bridge puede impedir descubrir candidatos host válidos desde fuera de la red virtual [6]. *Mitigación:* configurar un servidor STUN público (`stun:stun.l.google.com:19302`) en la `RTCConfiguration` para obtener candidatos srflx [9].
+4. **Eco acústico en pruebas en la misma PC.** *Diagnóstico:* dos pestañas en el mismo equipo reproducen el audio de la otra y realimentan el micrófono. *Mitigación:* usar auriculares, mutear un extremo y mantener `echoCancellation`, `noiseSuppression` y `autoGainControl` activos en `getUserMedia`.
+5. **Saturación de CPU en mesh con 4+ participantes en la misma PC.** *Diagnóstico:* cada cliente codifica y decodifica \(N-1\) flujos; cuatro participantes en un solo equipo multiplican el consumo y degradan los FPS. *Mitigación:* limitar la malla a 3–4 participantes, bajar resolución/FPS según la cantidad de participantes (`bandwidthProfile`), cerrar las `RTCPeerConnection` de los pares que salen y usar equipos separados para las pruebas.
+6. **Invitado recibe stream antes de aceptar.** *Diagnóstico:* si el invitador añadiera pistas al crear la `RTCPeerConnection`, el invitado recibiría video sin consentimiento. *Mitigación:* `CallStateManager` no crea la PC ni añade tracks hasta `call-accept`; el invitado no llama a `getUserMedia` hasta que pulsa **Aceptar**.
+7. **IDs duplicados en el mismo nodo.** *Diagnóstico:* dos pestañas con el mismo `userId` rompen el enrutamiento y la presencia. *Mitigación:* `registerUser` rechaza el duplicado local con `duplicate-user-id`; entre nodos se resuelve por nombre lexicográfico y el cliente rechazado debe elegir otro identificador.
+8. **Doble enlace entre nodos.** *Diagnóstico:* ambos nodos intentan conectarse y pueden coexistir un enlace entrante y uno saliente hacia el mismo par. *Mitigación:* `peerLinks` es `Map<nodeId, Set<socket>>`, `getPeerSocket` prefiere el enlace saliente y `sessionId`/`seq` descartan snapshots obsoletos. El enlace redundante se deja como respaldo y no se fuerza su cierre.
 
 ---
 
@@ -802,15 +950,15 @@ Captura superficies de pantalla del SO [19]; exige gesto de usuario y contexto s
 
 ## REFERENCIAS BIBLIOGRÁFICAS
 
-[1] AWS, «Docker vs VM - Difference Between Application Deployment Technologies», Amazon Web Services, 2026. https://aws.amazon.com/compare/the-difference-between-docker-vm/
+[1] Docker, «Docker overview», Docker Documentation, s. f. https://docs.docker.com/get-started/docker-overview/
 
 [2] Microsoft, «Virtualización de Hyper-V en Windows Server y Windows», Microsoft Learn, s. f. https://learn.microsoft.com/es-es/windows-server/virtualization/hyper-v/overview
 
-[3] AWS, «What Is Containerization?», Amazon Web Services, 2026. https://aws.amazon.com/what-is/containerization/
+[3] Linux man-pages project, «namespaces(7) — Linux manual page», man7.org, 2026. https://man7.org/linux/man-pages/man7/namespaces.7.html
 
 [4] Universidad Tecnológica de Pereira (UTP), «Laboratorio: Mensajero WebRTC en contenedores Docker o máquinas virtuales», Asignatura Sistemas Distribuidos, 2026.
 
-[5] AWS, «Contenedores o máquinas virtuales: diferencia entre tecnologías de implementación», AWS Documentation, 2026.
+[5] Docker, «What is a container?», Docker Documentation, s. f. https://docs.docker.com/get-started/docker-concepts/the-basics/what-is-a-container/
 
 [6] Docker, «Networking in Compose», Docker Documentation, s. f. https://docs.docker.com/compose/how-tos/networking/
 
@@ -822,7 +970,7 @@ Captura superficies de pantalla del SO [19]; exige gesto de usuario y contexto s
 
 [10] W3C, «WebRTC: Real-Time Communication in Browsers», World Wide Web Consortium, 2025. https://www.w3.org/TR/webrtc/
 
-[11] MDN Web Docs, «WebSocket API (WebSockets) - Web APIs», Mozilla Developer Network, 2026.
+[11] MDN Web Docs, «RTCPeerConnection - Web APIs», Mozilla Developer Network, 2026. https://developer.mozilla.org/en-US/docs/Web/API/RTCPeerConnection
 
 [12] MDN Web Docs, «Codecs used by WebRTC - Media», Mozilla Developer Network, 2026.
 
@@ -830,7 +978,7 @@ Captura superficies de pantalla del SO [19]; exige gesto de usuario y contexto s
 
 [14] RFC Editor, «RFC 6455: The WebSocket Protocol», Internet Engineering Task Force (IETF), 2011.
 
-[15] WebSocket.org, «WebSocket vs HTTP: When to Use Each Protocol», WebSocket.org, s. f. https://websocket.org/comparisons/http/
+[15] MDN Web Docs, «WebSocket API (WebSockets) - Web APIs», Mozilla Developer Network, 2026. https://developer.mozilla.org/en-US/docs/Web/API/WebSockets_API
 
 [16] MDN Web Docs, «MediaDevices: getUserMedia() method - Web APIs», Mozilla Developer Network, 2025.
 
@@ -839,3 +987,15 @@ Captura superficies de pantalla del SO [19]; exige gesto de usuario y contexto s
 [18] W3C WebRTC Working Group, «WebRTC 1.0: Real-Time Communication Between Browsers - Section 10.7 Perfect Negotiation Example», World Wide Web Consortium, 2026.
 
 [19] W3C WebRTC Working Group, «Screen Capture API - W3C Recommendation», World Wide Web Consortium, 2026.
+
+[20] Docker, «Networking overview», Docker Documentation, s. f. https://docs.docker.com/engine/network/
+
+[21] Docker, «Compose file reference», Docker Documentation, s. f. https://docs.docker.com/reference/compose-file/
+
+[22] IETF, «RFC 8445: Interactive Connectivity Establishment (ICE)», Internet Engineering Task Force, 2018. https://www.rfc-editor.org/rfc/rfc8445
+
+[23] IETF, «RFC 7742: WebRTC Video Processing and Codec Requirements», Internet Engineering Task Force, 2016. https://www.rfc-editor.org/rfc/rfc7742
+
+[24] IETF, «RFC 7874: WebRTC Audio Codec and Processing Requirements», Internet Engineering Task Force, 2016. https://www.rfc-editor.org/rfc/rfc7874
+
+[25] W3C, «Media Capture and Streams», W3C Candidate Recommendation, 2025. https://www.w3.org/TR/mediacapture-streams/

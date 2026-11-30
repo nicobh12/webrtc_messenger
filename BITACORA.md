@@ -263,3 +263,36 @@
 * Uso de herramientas de IA:
 
     GitHub Copilot: Apoyo en la implementación de la transferencia P2P de archivos mediante RTCDataChannel, integración del control de flujo y verificación de integridad SHA-256, así como en los ajustes de interfaz, persistencia del historial y envío multicast de archivos.
+
+### Entrada 10: 30 de noviembre de 2026
+* **Tiempo estimado:** 11 horas
+
+* **Actividades realizadas:**
+  * **Implementación de compartir pantalla mediante `getDisplayMedia`:**
+    * Integración de la funcionalidad de compartir pantalla en la aplicación, permitiendo a los usuarios transmitir su pantalla en tiempo real.
+    * Configuración de los permisos necesarios para acceder a la pantalla, asegurando que la aplicación cumpla con las restricciones de seguridad del navegador.
+    * Implementación de la lógica para iniciar y detener la transmisión de pantalla, así como para mostrar el flujo de video compartido en la interfaz del chat.
+    *Lógica para manejar dos clientes que intentan compartir al mismo tiempo (avisando al segundo que la pantalla ya está siendo compartida y no puede iniciar su transmisión hasta que el primero la detenga).
+
+  * **Implementación de videollamada grupal mediante arquitectura Mesh:**
+    * Desarrollo de la funcionalidad de videollamada grupal, permitiendo a varios usuarios conectados a diferentes nodos participar en una misma llamada.
+    * Implementación de la lógica para gestionar múltiples conexiones P2P entre los participantes, utilizando la arquitectura Mesh definida en el informe de investigación.
+    * Ajuste de la interfaz para mostrar los flujos de video de todos los participantes en la videollamada, permitiendo a los usuarios ver y escuchar a todos los demás.
+
+  * **Correcciones al informe de investigación:**
+    * Actualización de fuentes y referencias bibliográficas para incluir documentación válida y de calidad sobre WebRTC, `getDisplayMedia`, RTCDataChannel y arquitecturas de videollamada.
+    * Inclusión de diagramas y descripciones adicionales para explicar la arquitectura Mesh y el flujo de señalización entre los participantes.
+
+  * **Pruebas y ajustes:**
+    * Verificación del funcionamiento de la transmisión de pantalla entre dos clientes, asegurando que el flujo de video se muestre correctamente en la interfaz del chat.
+    * Comprobación de la videollamada grupal con varios participantes, asegurando que los flujos de video se establezcan correctamente y se muestren en la interfaz del chat.
+    * Ajustes en la lógica de gestión de conexiones P2P para optimizar el rendimiento y la estabilidad de la videollamada grupal.
+    * Limitación de resolución de video en la videollamada grupal para mejorar el rendimiento y reducir el consumo de ancho de banda, especialmente en conexiones con limitaciones de velocidad.
+
+  * **Problemas y soluciones:**
+    * Durante las pruebas de videollamada grupal, se identificó que la transmisión de video a varios participantes generaba un alto consumo de ancho de banda y afectaba el rendimiento de la aplicación. Se implementó un mecanismo para limitar la resolución de video en la videollamada grupal, mejorando el rendimiento y reduciendo el consumo de ancho de banda en conexiones con limitaciones de velocidad.
+    * Se realizaron ajustes para asegurar que el área de video compartido se mostrara correctamente en la interfaz del chat, evitando superposiciones y garantizando una visualización clara de todos los flujos de video.
+
+  * **Uso de herramientas de IA:**
+    * **GitHub Copilot:** Asistencia en la implementación de la funcionalidad de compartir pantalla mediante `getDisplayMedia`, así como en la gestión de videollamadas grupales y la optimización del rendimiento de la aplicación.
+
