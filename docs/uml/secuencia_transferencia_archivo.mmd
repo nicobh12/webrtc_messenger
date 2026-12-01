@@ -1,3 +1,4 @@
+```mermaid
 sequenceDiagram
 autonumber
 participant E as Emisor
@@ -6,29 +7,32 @@ participant R as Receptor
 
 Note over E,R: Fase 1: Metadatos e integridad
 E->>E: Calcular SHA-256 del archivo
-E->>DC: JSON {type: "file-meta", name, size, hash}
-DC->>R: Metadatos recibidos
-R->>R: Preparar buffer de recepción
+E->>DC: {type: "file-meta", transferId, name, size, mime, hash}
+DC->>R: Metadatos
+R->>R: Crear buffer para transferId
 
-Note over E,R: Fase 2: Envío de chunks con control de flujo
+Note over E,R: Fase 2: Chunks de 16 KiB con control de flujo
 loop Mientras queden chunks
     E->>E: file.slice(offset, offset + 16384)
-    E->>DC: send(chunkBuffer) [16 KB]
-    DC->>R: onmessage(ArrayBuffer)
-    R->>R: Acumular chunk en array
-    alt bufferedAmount > bufferedAmountLowThreshold
+    E->>DC: {type: "file-chunk-meta", transferId, index, size}
+    E->>DC: ArrayBuffer (16 KiB)
+    DC->>R: Cabecera + binario
+    R->>R: Asociar y acumular chunk
+    alt bufferedAmount > 65536
         E->>E: Pausar envío
-        Note over E: Esperar evento onbufferedamountlow
         DC-->>E: bufferedamountlow
         E->>E: Reanudar envío
     end
 end
 
-Note over E,R: Fase 3: Reensamblaje y verificación
+Note over E,R: Fase 3: Fin, reensamblaje y verificación
+E->>DC: {type: "file-end", transferId}
+DC->>R: Fin de transferencia
 R->>R: Concatenar chunks en Blob
-R->>R: Calcular SHA-256 del Blob
+R->>R: Verificar tamaño y SHA-256
 alt Hash coincide
     R->>R: Archivo íntegro → habilitar descarga
 else Hash no coincide
-    R->>R: Error de integridad → solicitar reenvío
+    R->>R: Error de integridad
 end
+```

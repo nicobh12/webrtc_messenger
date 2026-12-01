@@ -1,25 +1,83 @@
-stateDiagram-v2
-[*] --> new: RTCPeerConnection creada
-new --> connecting: setLocalDescription + setRemoteDescription
-connecting --> connected: ICE completa (candidatos válidos)
-connecting --> failed: ICE falla (sin ruta)
-connected --> disconnected: Pérdida temporal de red
-disconnected --> connected: Reconexión ICE exitosa
-disconnected --> failed: Timeout de reconexión
-connected --> closed: close() invocado
-failed --> closed: close() invocado
-disconnected --> closed: close() invocado
-closed --> [*]
+```mermaid
+classDiagram
+direction TB
 
-note right of new
-    signalingState: stable
-    connectionState: new
-end note
-note right of connecting
-    signalingState: have-local-offer
-    o have-remote-offer
-end note
-note right of connected
-    signalingState: stable
-    Flujos SRTP/SCTP activos
-end note
+namespace ServidorSenalizacion {
+    class SignalingServer {
+        +start(port)
+        +onConnection(ws)
+        +health()
+    }
+    class WebSocketHandler {
+        +handshake(req)
+        +registerUser(userId)
+        +routeSignal(sender, target, msg)
+        +broadcastPresence()
+    }
+    class RoomManager {
+        -Map rooms
+        +createRoom(roomId, createdBy)
+        +joinRoom(roomId, userId)
+        +leaveRoom(roomId, userId)
+        +destroyRoom(roomId)
+        +roomParticipants(roomId)
+    }
+}
+
+namespace ClienteWeb {
+    class MediaManager {
+        +getUserMedia()
+        +getDisplayMedia()
+        +getScreenTrack(stream)
+        +onScreenEnded(track, callback)
+    }
+    class SignalingClient {
+        +connect(url)
+        +send(msg)
+        +onMessage(callback)
+    }
+    class PeerConnectionManager {
+        +RTCPeerConnection pc
+        +createOffer()
+        +createAnswer()
+        +addIceCandidate(candidate)
+        +addLocalTracks(target, stream)
+        +replaceVideoTrack(target, track)
+    }
+    class DataChannelManager {
+        +RTCDataChannel channel
+        +sendChat(msg)
+        +onMessage(callback)
+    }
+    class FileTransferManager {
+        +sendFile(file, target)
+        +onChunk(chunk)
+        +verifyHash(hash)
+    }
+    class CallStateManager {
+        -Map callStates
+        +startCall(target)
+        +onInvite(from)
+        +acceptCall()
+        +rejectCall()
+        +hangup()
+    }
+    class ScreenShareManager {
+        +startScreenShare()
+        +stopScreenShare()
+        +onTrackEnded()
+    }
+}
+
+SignalingServer --> WebSocketHandler : usa
+WebSocketHandler --> RoomManager : delega salas 3+
+SignalingClient --> PeerConnectionManager : señalización
+SignalingClient --> CallStateManager : control de llamada
+PeerConnectionManager --> DataChannelManager : crea canal
+DataChannelManager --> FileTransferManager : transfiere
+MediaManager --> PeerConnectionManager : addTrack()
+CallStateManager --> PeerConnectionManager : crea/cierra PC
+ScreenShareManager --> MediaManager : getDisplayMedia()
+ScreenShareManager --> PeerConnectionManager : replaceVideoTrack()
+SignalingClient ..> RoomManager : room-create / room-join (3+)
+```

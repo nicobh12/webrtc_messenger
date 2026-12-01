@@ -1,0 +1,53 @@
+```mermaid
+sequenceDiagram
+autonumber
+participant A as Cliente A (invitador)
+participant SA as Servidor Señalización
+participant B as Cliente B (invitado)
+
+Note over A,B: Fase 1: Invitación (sin medios en B)
+A->>A: getUserMedia() + vista previa local
+A->>SA: {type: "call-invite", target: "B"}
+SA->>B: {type: "call-invite", sender: "A"}
+Note over B: Estado ringing
+B->>B: Sin getUserMedia, sin PC, sin tracks
+
+Note over A,B: Fase 2: Aceptación o rechazo
+alt B acepta
+    B->>B: getUserMedia()
+    B->>SA: {type: "call-accept", target: "A"}
+    SA->>A: {type: "call-accept", sender: "B"}
+    Note over A: Estado in-call
+    A->>A: ensurePeerConnection() + addTrack()
+    A->>SA: {type: "offer", sdp: ...}
+    SA->>B: {type: "offer", sdp: ...}
+    B->>B: setRemoteDescription(offer) + addTrack()
+    B->>SA: {type: "answer", sdp: ...}
+    SA->>A: {type: "answer", sdp: ...}
+    A->>A: setRemoteDescription(answer)
+    par Trickle ICE
+        A->>SA: `candidate` (ICE)
+        SA->>B: `candidate` (ICE)
+    and
+        B->>SA: `candidate` (ICE)
+        SA->>A: `candidate` (ICE)
+    end
+    Note over A,B: ICE completa
+    A-->>B: SRTP (audio/video)
+    B-->>A: SRTP (audio/video)
+else B rechaza
+    B->>SA: {type: "call-reject", reason: "declined"}
+    SA->>A: {type: "call-reject"}
+    Note over A: Vuelve a Idle
+else B está ocupado
+    B->>SA: {type: "call-busy"}
+    SA->>A: {type: "call-busy"}
+    Note over A: Vuelve a Idle
+end
+
+Note over A,B: Fase 3: Fin de llamada
+A->>SA: {type: "call-hangup", target: "B"}
+SA->>B: {type: "call-hangup", sender: "A"}
+A->>A: close() + stop tracks
+B->>B: close() + stop tracks
+```

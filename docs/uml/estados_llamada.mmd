@@ -1,0 +1,24 @@
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+
+    Idle --> Calling: startCall() + call-invite
+    Calling --> InCall: call-accept recibido
+    Calling --> Idle: call-reject / call-busy / cancelar
+
+    Idle --> Ringing: call-invite recibido
+    Ringing --> InCall: acceptCall() + call-accept
+    Ringing --> Idle: rejectCall() / call-hangup remoto
+
+    InCall --> Idle: hangup / call-hangup remoto / fallo ICE
+    InCall --> InCall: room-invite + room-join (mesh)
+
+    note right of Ringing
+        Sin getUserMedia ni tracks
+        hasta que el usuario acepta
+    end note
+    note right of InCall
+        1 a 1: una PC y activePeer
+        Grupal: una PC por par (mesh)
+    end note
+```

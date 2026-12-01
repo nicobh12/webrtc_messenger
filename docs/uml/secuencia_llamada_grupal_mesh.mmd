@@ -1,0 +1,43 @@
+```mermaid
+sequenceDiagram
+autonumber
+participant C1 as c1 (anfitrión)
+participant S as Servidor Señalización
+participant C2 as c2
+participant C3 as c3 (invitado)
+
+Note over C1,C2: Llamada 1 a 1 o sala ya activa
+C1-->>C2: SRTP (PC c1-c2 existente)
+C2-->>C1: SRTP (PC c1-c2 existente)
+
+Note over C1,C3: Fase 1: Invitación a la sala
+C1->>S: {type: "room-invite", roomId, owner: c1, targets: [c3]}
+S->>C3: {type: "room-invite", roomId, sender: c1, participants: [c1, c2]}
+Note over C3: Muestra invitación (aún sin tracks)
+
+Note over C1,C3: Fase 2: Aceptación y alta en la sala
+C3->>C3: getUserMedia()
+C3->>S: {type: "room-join", roomId, target: c1}
+S->>S: joinRoom(roomId, c3)
+S->>C3: {type: "room-joined", participants: [c1, c2, c3]}
+S->>C1: {type: "room-participant-joined", userId: c3}
+S->>C2: {type: "room-participant-joined", userId: c3}
+
+Note over C1,C3: Fase 3: Tracks en ambos sentidos
+C3->>C1: offer + addTrack() (PC c3-c1)
+C1->>C3: answer
+C3->>C2: offer + addTrack() (PC c3-c2)
+C2->>C3: answer
+C1->>C3: offer + addTrack() (PC c1-c3)
+C3->>C1: answer
+C2->>C3: offer + addTrack() (PC c2-c3)
+C3->>C2: answer
+
+Note over C1,C3: Fase 4: Mesh completo
+C1-->>C2: SRTP
+C2-->>C1: SRTP
+C1-->>C3: SRTP
+C3-->>C1: SRTP
+C2-->>C3: SRTP
+C3-->>C2: SRTP
+```

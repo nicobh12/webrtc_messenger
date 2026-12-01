@@ -1,3 +1,4 @@
+```mermaid
 classDiagram
 direction TB
 
@@ -5,16 +6,21 @@ namespace ServidorSenalizacion {
     class SignalingServer {
         +start(port)
         +onConnection(ws)
+        +health()
     }
     class WebSocketHandler {
         +handshake(req)
-        +broadcast(msg)
+        +registerUser(userId)
+        +routeSignal(sender, target, msg)
+        +broadcastPresence()
     }
     class RoomManager {
-        -Map~roomId, Set~clients~~ rooms
-        +joinRoom(client, roomId)
-        +leaveRoom(client)
-        +routeMessage(sender, target, msg)
+        -Map rooms
+        +createRoom(roomId, createdBy)
+        +joinRoom(roomId, userId)
+        +leaveRoom(roomId, userId)
+        +destroyRoom(roomId)
+        +roomParticipants(roomId)
     }
 }
 
@@ -22,6 +28,8 @@ namespace ClienteWeb {
     class MediaManager {
         +getUserMedia()
         +getDisplayMedia()
+        +getScreenTrack(stream)
+        +onScreenEnded(track, callback)
     }
     class SignalingClient {
         +connect(url)
@@ -33,6 +41,8 @@ namespace ClienteWeb {
         +createOffer()
         +createAnswer()
         +addIceCandidate(candidate)
+        +addLocalTracks(target, stream)
+        +replaceVideoTrack(target, track)
     }
     class DataChannelManager {
         +RTCDataChannel channel
@@ -40,16 +50,34 @@ namespace ClienteWeb {
         +onMessage(callback)
     }
     class FileTransferManager {
-        +sendFile(file)
+        +sendFile(file, target)
         +onChunk(chunk)
         +verifyHash(hash)
+    }
+    class CallStateManager {
+        -Map callStates
+        +startCall(target)
+        +onInvite(from)
+        +acceptCall()
+        +rejectCall()
+        +hangup()
+    }
+    class ScreenShareManager {
+        +startScreenShare()
+        +stopScreenShare()
+        +onTrackEnded()
     }
 }
 
 SignalingServer --> WebSocketHandler : usa
-WebSocketHandler --> RoomManager : delega
+WebSocketHandler --> RoomManager : delega salas 3+
 SignalingClient --> PeerConnectionManager : señalización
+SignalingClient --> CallStateManager : control de llamada
 PeerConnectionManager --> DataChannelManager : crea canal
 DataChannelManager --> FileTransferManager : transfiere
 MediaManager --> PeerConnectionManager : addTrack()
-
+CallStateManager --> PeerConnectionManager : crea/cierra PC
+ScreenShareManager --> MediaManager : getDisplayMedia()
+ScreenShareManager --> PeerConnectionManager : replaceVideoTrack()
+SignalingClient ..> RoomManager : room-create / room-join (3+)
+```
