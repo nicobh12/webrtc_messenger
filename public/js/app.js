@@ -119,7 +119,6 @@ const callStates = new Map();
 const roomParticipants = new Map();
 const pendingInvites = new Map();
 const roomOwners = new Map();
-const collapsedRooms = new Set();
 const pendingRoomJoins = new Map();
 const mediaSupported = Media.isSupported();
 let activeRoom = null;
@@ -129,120 +128,295 @@ let screenSharePeers = [];
 let remoteScreenSharer = null;
 let bandwidthProfile = 'default';
 
+const VIDEO_LAYOUT_CLASSES = [
+  'video-area--idle',
+  'video-area--incoming',
+  'video-area--one-to-one',
+  'video-area--group',
+];
+
+/**
+ * Distribución de filas de una llamada grupal.
+ * La tabla es explícita para 3..9 porque son los tamaños exigidos; a partir
+ * de 10 se reparte en filas de como máximo 3 cargando las últimas filas.
+ */
+function getGroupRowSizes(total) {
+  const explicit = {
+    3: [1, 2],
+    4: [2, 2],
+    5: [2, 3],
+    6: [3, 3],
+    7: [3, 2, 2],
+    8: [3, 3, 2],
+    9: [3, 3, 3],
+  };
+  if (explicit[total]) return explicit[total];
+  if (total <= 0) return [];
+  if (total <= 2) return [total];
+
+  const rowCount = Math.ceil(total / 3);
+  const base = Math.floor(total / rowCount);
+  const sizes = Array.from({ length: rowCount }, () => base);
+  let remainder = total % rowCount;
+  // Las filas inferiores reciben los huecos extra para que la fila que
+  // contiene el video local sea la más completa posible.
+  for (let row = rowCount - 1; row >= 0 && remainder > 0; row -= 1) {
+    sizes[row] += 1;
+    remainder -= 1;
+  }
+  return sizes;
+}
+
+/** Devuelve filas de slots sin tocar el DOM ni depender del viewport. */
+function calculateVideoRows({ localStream, remoteCount, screenSharer, isLocalSharing }) {
+  const hasLocalVideo = Boolean(localStream);
+  const hasRemoteScreen = Boolean(screenSharer) && remoteCount > 1 && !isLocalSharing;
+  const cameraRemoteCount = Math.max(0, remoteCount - (hasRemoteScreen ? 1 : 0));
+  const rows = [];
+
+  if (hasRemoteScreen) {
+    rows.push([{ type: 'screen', peerId: screenSharer }]);
+  }
+
+  const totalCameras = cameraRemoteCount + (hasLocalVideo ? 1 : 0);
+  if (totalCameras === 0) return rows;
+
+  const rowSizes =
+    hasRemoteScreen && totalCameras <= 3
+      ? [totalCameras]
+      : getGroupRowSizes(totalCameras);
+  let remoteIndex = 0;
+
+  rowSizes.forEach((size, rowIndex) => {
+    const row = [];
+    for (let column = 0; column < size; column += 1) {
+      const isLocalSlot =
+        hasLocalVideo &&
+        rowIndex === rowSizes.length - 1 &&
+        column === size - 1;
+      if (isLocalSlot) {
+        row.push({ type: 'local' });
+      } else if (remoteIndex < cameraRemoteCount) {
+        row.push({ type: 'remote', index: remoteIndex });
+        remoteIndex += 1;
+      }
+    }
+    if (row.length > 0) rows.push(row);
+  });
+
+  while (remoteIndex < cameraRemoteCount) {
+    rows.push([{ type: 'remote', index: remoteIndex }]);
+    remoteIndex += 1;
+  }
+
+  return rows;
+}
+
+function ensureRowElements(count) {
+  const rows = [...elements.remoteVideos.children].filter((child) =>
+    child.classList.contains('video-row')
+  );
+  while (rows.length < count) {
+    const row = document.createElement('div');
+    row.className = 'video-row';
+    elements.remoteVideos.append(row);
+    rows.push(row);
+  }
+  while (rows.length > count) {
+    rows.pop().remove();
+  }
+  return rows;
+}
+
+function applyRowPlans(rowPlans) {
+  const rowElements = ensureRowElements(rowPlans.length);
+  rowElements.forEach((rowElement, index) => {
+    const tiles = rowPlans[index];
+    const unchanged =
+      rowElement.children.length === tiles.length &&
+      tiles.every((tile, tileIndex) => rowElement.children[tileIndex] === tile);
+    if (!unchanged) rowElement.replaceChildren(...tiles);
+  });
+}
+
 function updateVideoLayout() {
-  // En grupales, #remote-videos aloja las filas y también la tarjeta local.
   const allRemoteTiles = [...remoteVideoElements.values()]
     .map((video) => video.closest('.video-tile'))
     .filter(Boolean);
-  const screenTile = allRemoteTiles.find((tile) =>
-    tile.classList.contains('video-tile--screen-share')
-  ) ?? null;
-  const detectedSharer = screenTile?.dataset.peerId ?? null;
-  if (remoteScreenSharer !== detectedSharer) {
-    remoteScreenSharer = detectedSharer;
-    if (remoteScreenSharer && isSharingScreen && senderId > remoteScreenSharer) {
-      stopScreenShare()
-        .then(() => addSystemMessage('Otro participante está compartiendo; tu compartición se detuvo.'))
-        .catch((error) => {
-          addSystemMessage(`No se pudo detener la pantalla compartida: ${error.message}`);
-        });
-    }
-  }
-
-  const remoteTiles = allRemoteTiles.filter((tile) => tile !== screenTile);
-  if (screenTile) {
-    elements.screenRow.hidden = false;
-    if (screenTile.parentElement !== elements.screenRow) {
-      elements.screenRow.replaceChildren(screenTile);
-    }
-  } else {
-    elements.screenRow.hidden = true;
-    if (elements.screenRow.firstElementChild) {
-      elements.remoteVideos.append(elements.screenRow.firstElementChild);
-    }
-  }
-  elements.videoArea.classList.toggle('video-area--screen-share', Boolean(screenTile));
   const remoteCount = allRemoteTiles.length;
   const hasIncomingCall =
     incomingInviteFrom !== null || incomingGroupInviteRoomId !== null;
+  const sharerTile = remoteScreenSharer
+    ? allRemoteTiles.find((tile) => tile.dataset.peerId === remoteScreenSharer) ?? null
+    : null;
+
+  // La clase de "pantalla" solo la lleva la tarjeta del peer que comparte.
+  for (const tile of allRemoteTiles) {
+    tile.classList.toggle('video-tile--screen-share', tile === sharerTile);
+  }
+
+  const remoteScreenActive =
+    Boolean(sharerTile) &&
+    activeRoom !== null &&
+    remoteCount > 1 &&
+    !isSharingScreen;
+
   const layoutClass =
     remoteCount === 0
       ? hasIncomingCall
         ? 'video-area--incoming'
         : 'video-area--idle'
-      : remoteCount === 1 && !screenTile
+      : remoteCount === 1
         ? 'video-area--one-to-one'
         : 'video-area--group';
 
-  elements.videoArea.classList.remove(
-    'video-area--idle',
-    'video-area--incoming',
-    'video-area--one-to-one',
-    'video-area--group',
-  );
+  VIDEO_LAYOUT_CLASSES.forEach((name) => elements.videoArea.classList.remove(name));
   elements.videoArea.classList.add(layoutClass);
-  elements.videoArea.removeAttribute('data-rows');
-  elements.videoArea.removeAttribute('data-cols');
+  elements.videoArea.classList.toggle(
+    'video-area--screen-share',
+    remoteScreenActive
+  );
 
-  if (layoutClass === 'video-area--group') {
-    const hasLocalVideo = Boolean(localStream);
-    const total = remoteTiles.length + (hasLocalVideo ? 1 : 0);
-    const rowCount = total > 0
-      ? total <= 4 ? Math.ceil(total / 2) : Math.ceil(total / 3)
-      : 0;
-    const rowSizes = Array(rowCount).fill(Math.floor(total / Math.max(rowCount, 1)));
-    for (let index = 0; index < total % Math.max(rowCount, 1); index += 1) {
-      const rowIndex = rowCount === 2 ? rowCount - 1 - index : index;
-      rowSizes[rowIndex] += 1;
-    }
-
-    const rows = Array.from(elements.remoteVideos.children).filter((child) =>
-      child.classList.contains('video-row')
-    );
-    if (rows.length !== rowCount) {
-      rows.splice(0, rows.length, ...Array.from({ length: rowCount }, () => {
-        const row = document.createElement('div');
-        row.className = 'video-row';
-        return row;
-      }));
-      elements.remoteVideos.replaceChildren(...rows);
-    }
-
-    let remoteIndex = 0;
-    rows.forEach((row, index) => {
-      const localInRow = hasLocalVideo && index === rowCount - 1;
-      const rowTiles = remoteTiles.slice(
-        remoteIndex,
-        remoteIndex + rowSizes[index] - (localInRow ? 1 : 0)
-      );
-      remoteIndex += rowTiles.length;
-      if (localInRow) rowTiles.push(localVideoTile);
-
-      if (
-        row.children.length !== rowTiles.length ||
-        rowTiles.some((tile, tileIndex) => row.children[tileIndex] !== tile)
-      ) {
-        row.replaceChildren(...rowTiles);
+  const resetRows = () => {
+    elements.remoteVideos.querySelectorAll('.video-row').forEach((row) => {
+      // Devolvemos las tarjetas al contenedor antes de eliminar la fila.
+      while (row.firstElementChild) {
+        elements.remoteVideos.append(row.firstElementChild);
       }
+      row.remove();
     });
+  };
 
-    if (rowCount > 0) {
-      elements.videoArea.dataset.rows = String(rowCount);
-      elements.videoArea.dataset.cols = String(Math.max(...rowSizes));
+  if (layoutClass === 'video-area--idle' || layoutClass === 'video-area--incoming') {
+    resetRows();
+    elements.screenRow.hidden = true;
+    while (elements.screenRow.firstElementChild) {
+      elements.remoteVideos.append(elements.screenRow.firstElementChild);
     }
-  } else {
-    remoteTiles.forEach((tile, index) => {
-      if (elements.remoteVideos.children[index] !== tile) {
-        elements.remoteVideos.insertBefore(
-          tile,
-          elements.remoteVideos.children[index] ?? null
-        );
-      }
-    });
-    elements.remoteVideos.querySelectorAll('.video-row').forEach((row) => row.remove());
     if (localVideoTile.parentElement !== elements.videoArea) {
       elements.videoArea.insertBefore(localVideoTile, elements.remoteVideos);
     }
+    elements.videoArea.style.removeProperty('--video-rows');
+    elements.videoArea.style.removeProperty('--screen-camera-rows');
+    elements.videoArea.style.removeProperty('--video-row-max-height');
+    elements.videoArea.style.removeProperty('--video-row-max-width');
+    elements.videoArea.style.removeProperty('--screen-camera-row-max-height');
+    elements.videoArea.style.removeProperty('--screen-camera-row-max-width');
+    elements.videoArea.removeAttribute('data-rows');
+    elements.videoArea.removeAttribute('data-cols');
+  } else if (layoutClass === 'video-area--one-to-one') {
+    resetRows();
+    elements.screenRow.hidden = true;
+    while (elements.screenRow.firstElementChild) {
+      elements.remoteVideos.append(elements.screenRow.firstElementChild);
+    }
+
+    const remoteTile = allRemoteTiles[0] ?? null;
+    if (remoteTile && remoteTile.parentElement !== elements.remoteVideos) {
+      elements.remoteVideos.append(remoteTile);
+    }
+
+    // 1 a 1: la cámara local se superpone como PiP sobre el video remoto.
+    if (remoteTile) {
+      if (localVideoTile.parentElement !== remoteTile) {
+        remoteTile.append(localVideoTile);
+      }
+    } else if (localVideoTile.parentElement !== elements.videoArea) {
+      elements.videoArea.insertBefore(localVideoTile, elements.remoteVideos);
+    }
+
+    elements.videoArea.style.removeProperty('--video-rows');
+    elements.videoArea.style.removeProperty('--screen-camera-rows');
+    elements.videoArea.style.removeProperty('--video-row-max-height');
+    elements.videoArea.style.removeProperty('--video-row-max-width');
+    elements.videoArea.style.removeProperty('--screen-camera-row-max-height');
+    elements.videoArea.style.removeProperty('--screen-camera-row-max-width');
+    elements.videoArea.dataset.rows = '1';
+    elements.videoArea.dataset.cols = '1';
+  } else {
+    const videoRows = calculateVideoRows({
+      localStream,
+      remoteCount,
+      screenSharer: remoteScreenActive ? remoteScreenSharer : null,
+      isLocalSharing: isSharingScreen,
+    });
+    elements.screenRow.hidden = !remoteScreenActive;
+    if (remoteScreenActive && sharerTile) {
+      if (videoRows[0]?.[0]?.type !== 'screen') {
+        elements.screenRow.hidden = true;
+      } else if (
+        elements.screenRow.children.length !== 1 ||
+        elements.screenRow.firstElementChild !== sharerTile
+      ) {
+        elements.screenRow.replaceChildren(sharerTile);
+      }
+    } else {
+      while (elements.screenRow.firstElementChild) {
+        elements.remoteVideos.append(elements.screenRow.firstElementChild);
+      }
+    }
+
+    const cameraRows = remoteScreenActive ? videoRows.slice(1) : videoRows;
+    const cameraRemotes = remoteScreenActive
+      ? allRemoteTiles.filter((tile) => tile !== sharerTile)
+      : allRemoteTiles;
+    let rowPlans = cameraRows.map((row) =>
+      row.map((slot) => {
+        if (slot.type === 'local') return localVideoTile;
+        if (slot.type === 'remote') return cameraRemotes[slot.index];
+        return null;
+      }).filter(Boolean)
+    );
+    if (window.innerWidth < 600) {
+      rowPlans = rowPlans.flatMap((row) => row.map((tile) => [tile]));
+    }
+
+    const rowCount = rowPlans.length || 1;
+    const rowGap = 6;
+    const rowMaxHeight = Math.max(
+      0,
+      (window.innerHeight * 0.6) / rowCount - rowGap
+    );
+    elements.videoArea.style.setProperty(
+      '--video-row-max-height',
+      `${rowMaxHeight}px`
+    );
+    elements.videoArea.style.setProperty(
+      '--video-row-max-width',
+      `${rowMaxHeight * (16 / 9)}px`
+    );
+    applyRowPlans(rowPlans);
+
+    elements.videoArea.style.setProperty(
+      '--video-rows',
+      String(rowPlans.length || 1)
+    );
+    if (remoteScreenActive) {
+      const screenRowMaxHeight = Math.max(
+        0,
+        (window.innerHeight * 0.15) / rowCount - rowGap
+      );
+      elements.videoArea.style.setProperty(
+        '--screen-camera-row-max-height',
+        `${screenRowMaxHeight}px`
+      );
+      elements.videoArea.style.setProperty(
+        '--screen-camera-row-max-width',
+        `${screenRowMaxHeight * (16 / 9)}px`
+      );
+      elements.videoArea.style.setProperty(
+        '--screen-camera-rows',
+        String(rowPlans.length || 1)
+      );
+    } else {
+      elements.videoArea.style.removeProperty('--screen-camera-rows');
+      elements.videoArea.style.removeProperty('--screen-camera-row-max-height');
+      elements.videoArea.style.removeProperty('--screen-camera-row-max-width');
+    }
+    elements.videoArea.dataset.rows = String(rowPlans.length);
+    elements.videoArea.dataset.cols = String(
+      rowPlans.reduce((max, row) => Math.max(max, row.length), 0)
+    );
   }
 
   elements.incomingCall.hidden = incomingInviteFrom === null;
@@ -829,9 +1003,14 @@ function updateRemoteVideoTile(video, target, stream) {
   const videoTrack = stream.getVideoTracks().find(
     (track) => track.readyState === 'live' && !track.muted
   );
+  const isScreenSharer = target === remoteScreenSharer;
 
   tile.dataset.peerId = target;
-  tile.setAttribute('aria-label', `Video del par ${target}`);
+  tile.setAttribute(
+    'aria-label',
+    isScreenSharer ? `Pantalla compartida de ${target}` : `Video del par ${target}`
+  );
+  tile.classList.toggle('video-tile--screen-share', isScreenSharer);
   tile.querySelector('.video-tile__label').textContent = target;
   placeholder.querySelector('.video-placeholder__title').textContent = target;
   placeholder.querySelector('.video-placeholder__hint').textContent = videoTrack
@@ -843,14 +1022,17 @@ function updateRemoteVideoTile(video, target, stream) {
 function createRemoteVideo(target) {
   const tile = elements.remoteVideoTemplate.content.firstElementChild.cloneNode(true);
   const video = tile.querySelector('video');
-  tile.setAttribute('aria-label', `Video del par ${target}`);
+  const isScreenSharer = target === remoteScreenSharer;
+  tile.dataset.peerId = target;
+  tile.setAttribute(
+    'aria-label',
+    isScreenSharer ? `Pantalla compartida de ${target}` : `Video del par ${target}`
+  );
+  tile.classList.toggle('video-tile--screen-share', isScreenSharer);
   tile.querySelector('.video-placeholder__title').textContent = target;
   tile.querySelector('.video-tile__label').textContent = target;
   elements.remoteVideos.append(tile);
   video.dataset.peerId = target;
-  video.addEventListener('resize', () => updateRemoteScreenHeuristic(video));
-  video.addEventListener('loadedmetadata', () => updateRemoteScreenHeuristic(video));
-  video.addEventListener('playing', () => updateRemoteScreenHeuristic(video));
   remoteVideoElements.set(target, video);
   updateVideoLayout();
   return video;
@@ -858,9 +1040,6 @@ function createRemoteVideo(target) {
 
 function showRemoteVideo(target, stream) {
   const video = remoteVideoElements.get(target) ?? createRemoteVideo(target);
-  if (video.srcObject !== stream) {
-    delete video.dataset.initialAspectRatio;
-  }
   video.srcObject = stream;
   updateRemoteVideoTile(video, target, stream);
 
@@ -872,32 +1051,66 @@ function showRemoteVideo(target, stream) {
   }
 }
 
-function updateRemoteScreenHeuristic(video) {
-  const width = video.videoWidth;
-  const height = video.videoHeight;
-  if (!width || !height) return;
-
-  const tile = video.closest('.video-tile');
-  if (!tile) return;
-
-  // Sin señalización, solo detectamos cambios de dimensiones relativos al primer frame.
-  const aspectRatio = width / height;
-  if (!video.dataset.initialAspectRatio) {
-    video.dataset.initialAspectRatio = String(aspectRatio);
-  }
-  const initialAspectRatio = Number(video.dataset.initialAspectRatio);
-  const isScreenShare =
-    width > 1280 ||
-    height > 720 ||
-    Math.abs(aspectRatio - initialAspectRatio) >= 0.25;
-  tile.classList.toggle('video-tile--screen-share', isScreenShare);
-
-  if (isScreenShare) {
-    tile.setAttribute('aria-label', `Pantalla compartida de ${video.dataset.peerId}`);
-  } else {
-    tile.setAttribute('aria-label', `Video del par ${video.dataset.peerId}`);
+function setRemoteScreenSharer(peerId) {
+  remoteScreenSharer = peerId;
+  for (const [target, video] of remoteVideoElements) {
+    const tile = video.closest('.video-tile');
+    if (!tile) continue;
+    const isScreenSharer = target === peerId;
+    tile.classList.toggle('video-tile--screen-share', isScreenSharer);
+    tile.setAttribute(
+      'aria-label',
+      isScreenSharer ? `Pantalla compartida de ${target}` : `Video del par ${target}`
+    );
   }
   updateVideoLayout();
+  updateCallUI();
+}
+
+function clearRemoteScreenSharer(peerId = null) {
+  if (peerId !== null && remoteScreenSharer !== peerId) return;
+  if (remoteScreenSharer === null) return;
+
+  remoteScreenSharer = null;
+  for (const [target, video] of remoteVideoElements) {
+    const tile = video.closest('.video-tile');
+    if (!tile) continue;
+    tile.classList.remove('video-tile--screen-share');
+    tile.setAttribute('aria-label', `Video del par ${target}`);
+  }
+  updateVideoLayout();
+  updateCallUI();
+}
+
+function onRemoteScreenShareStart(message) {
+  const from = normalizeUserId(message.sender);
+  if (!from || from === senderId) return;
+  if (!isActiveCallPeer(from)) {
+    clearRemoteScreenSharer(from);
+    return;
+  }
+  if (remoteScreenSharer === from) return;
+
+  // Si ambos empezamos a la vez, gana el identificador menor. El otro
+  // extremo aplica la misma regla y detiene su compartición.
+  if (isSharingScreen && senderId > from) {
+    setRemoteScreenSharer(from);
+    stopScreenShare()
+      .then(() => addSystemMessage(`${from} está compartiendo pantalla; tu compartición se detuvo.`))
+      .catch((error) => {
+        addSystemMessage(`No se pudo detener la pantalla compartida: ${error.message}`);
+      });
+    return;
+  }
+
+  setRemoteScreenSharer(from);
+  addSystemMessage(`${from} está compartiendo pantalla.`);
+}
+
+function onRemoteScreenShareStop(message) {
+  const from = normalizeUserId(message.sender);
+  if (!from) return;
+  clearRemoteScreenSharer(from);
 }
 
 function resetRemoteVideo(video) {
@@ -1019,11 +1232,21 @@ function isCallSessionActive(roomId, peer) {
     : activePeer === peer && callStates.get(peer) === 'in-call';
 }
 
+function isActiveCallPeer(peerId) {
+  if (activeRoom !== null) {
+    return roomParticipants.get(activeRoom)?.has(peerId) ?? false;
+  }
+  return activePeer === peerId && callStates.get(peerId) === 'in-call';
+}
+
 async function startScreenShare() {
   if (isSharingScreen) return;
   if (remoteScreenSharer !== null) {
-    addSystemMessage('Ya hay alguien compartiendo pantalla. Espera a que termine.');
-    return;
+    if (isActiveCallPeer(remoteScreenSharer)) {
+      addSystemMessage('Ya hay alguien compartiendo pantalla. Espera a que termine.');
+      return;
+    }
+    clearRemoteScreenSharer(remoteScreenSharer);
   }
   if (!isInCall() || (!activeRoom && callStates.get(activePeer) !== 'in-call')) {
     addSystemMessage('Inicia una llamada antes de compartir pantalla');
@@ -1097,7 +1320,16 @@ async function startScreenShare() {
         addSystemMessage(`No se pudo detener la pantalla compartida: ${error.message}`);
       });
     });
-    if (screenTrack.readyState === 'ended') await stopScreenShare();
+    if (screenTrack.readyState === 'ended') {
+      await stopScreenShare();
+      return;
+    }
+
+    // Estado explícito: el resto de participantes sabrá que esta pantalla
+    // es compartida sin heurísticas sobre resolución o aspect ratio.
+    for (const peer of targets) {
+      sendCallControl('screen-share-start', peer);
+    }
     updateVideoLayout();
   } catch (error) {
     if (cameraTrack) {
@@ -1159,10 +1391,15 @@ async function stopScreenShare() {
       } else {
         elements.localVideo.srcObject = null;
       }
+      // Solo se avisa a quienes siguen en la llamada; los que se fueron
+      // ya limpiaron su propio estado al salir.
+      const activePeers = new Set(getCallPeers());
+      for (const peer of targets) {
+        if (activePeers.has(peer)) {
+          sendCallControl('screen-share-stop', peer);
+        }
+      }
       isStoppingScreenShare = false;
-      remoteScreenSharer = [...remoteVideoElements.entries()].find(([, video]) =>
-        video.closest('.video-tile')?.classList.contains('video-tile--screen-share')
-      )?.[0] ?? null;
       updateVideoLayout();
       updateCallUI();
     }
@@ -1341,15 +1578,21 @@ function updateCallUI() {
     ? 'Cancelar la llamada pendiente'
     : 'Iniciar una videollamada con el destinatario seleccionado';
 
+  // Con 3 o más participantes el botón "Salir" solo saca a este usuario.
+  // Con 2 participantes (aunque sea una sala) se comporta como 1 a 1 y
+  // "Colgar" termina la llamada para ambos.
+  const callParticipantCount = getCallParticipantIds().length;
+  const isMultiPartyRoom = activeRoom !== null && callParticipantCount > 2;
+
   elements.hangupButton.hidden = !isLiveCall;
   elements.hangupButton.disabled = !isLiveCall || isHangingUp;
   elements.toggleScreenButton.hidden = !isLiveCall;
   elements.toggleScreenButton.disabled =
     !isLiveCall || isStartingScreenShare || isStoppingScreenShare;
-  elements.hangupButton.title = activeRoom
+  elements.hangupButton.title = isMultiPartyRoom
     ? 'Salir de la llamada grupal sin desconectar a los demás'
-    : 'Colgar la llamada activa';
-  setControlLabel(elements.hangupButton, activeRoom ? 'Salir' : 'Colgar');
+    : 'Colgar la llamada activa y terminar para ambos';
+  setControlLabel(elements.hangupButton, isMultiPartyRoom ? 'Salir' : 'Colgar');
   elements.toggleScreenButton.classList.toggle('is-sharing', isSharingScreen);
   elements.acceptCallButton.disabled = isAcceptingCall;
   elements.rejectCallButton.disabled = false;
@@ -1416,16 +1659,6 @@ async function inviteParticipant(userId) {
 async function promoteToOneToOneToGroup(targets) {
   if (activePeer === null || callStates.get(activePeer) !== 'in-call') return;
   const previousPeer = activePeer;
-  for (const oldRoomId of [...collapsedRooms]) {
-    if (!roomParticipants.get(oldRoomId)?.has(previousPeer)) continue;
-    sendRoomMessage('room-leave', {
-      roomId: oldRoomId,
-      target: roomOwners.get(oldRoomId),
-    });
-    collapsedRooms.delete(oldRoomId);
-    roomParticipants.delete(oldRoomId);
-    roomOwners.delete(oldRoomId);
-  }
   const room = await requestRoomCreate();
   const roomId = room.roomId;
   roomOwners.set(roomId, room.owner || senderId);
@@ -1611,7 +1844,6 @@ async function acceptRoomInvite(roomId) {
       activeRoom = null;
       roomParticipants.delete(roomId);
       roomOwners.delete(roomId);
-      collapsedRooms.delete(roomId);
       clearRemoteVideos();
     }
     pendingInvites.set(roomId, { ...invite, dismissed: true });
@@ -1655,6 +1887,7 @@ function onRoomParticipantLeft(message) {
   const participants = roomParticipants.get(roomId);
   if (!participants) return;
   participants.delete(userId);
+  clearRemoteScreenSharer(userId);
   try {
     removeLocalTracks(userId);
   } catch (error) {
@@ -1663,33 +1896,16 @@ function onRoomParticipantLeft(message) {
   closePeerConnection(userId);
   removeRemoteVideo(userId);
   callStates.set(userId, 'idle');
+  applyBandwidthControl();
 
   if (participants.size <= 1) {
-    roomParticipants.delete(roomId);
-    roomOwners.delete(roomId);
-    collapsedRooms.delete(roomId);
-    activeRoom = null;
-    activePeer = null;
-    clearRemoteVideos();
-    stopLocalStream();
+    // El servidor enviará room-destroyed si la sala deja de tener peers.
+    // Hasta entonces se conserva el estado de sala y su roomId.
     updateVideoLayout();
     updateCallUI();
     return;
   }
 
-  if (participants.size === 2) {
-    const remainingPeer = [...participants].find((participant) => participant !== senderId);
-    collapsedRooms.add(roomId);
-    activeRoom = null;
-    activePeer = remainingPeer;
-    callStates.set(remainingPeer, 'in-call');
-    applyBandwidthControl();
-    updateVideoLayout();
-    updateCallUI();
-    return;
-  }
-
-  applyBandwidthControl();
   updateVideoLayout();
   updateCallUI();
 }
@@ -1700,12 +1916,6 @@ function onRoomDestroyed(message) {
   pendingInvites.delete(roomId);
   if (incomingGroupInviteRoomId === roomId) incomingGroupInviteRoomId = null;
   renderPendingInvites();
-  if (collapsedRooms.has(roomId)) {
-    collapsedRooms.delete(roomId);
-    roomParticipants.delete(roomId);
-    roomOwners.delete(roomId);
-    return;
-  }
   if (activeRoom !== roomId) return;
 
   const participants = roomParticipants.get(roomId) ?? new Set();
@@ -1722,6 +1932,7 @@ function onRoomDestroyed(message) {
   roomOwners.delete(roomId);
   activeRoom = null;
   activePeer = null;
+  clearRemoteScreenSharer();
   clearRemoteVideos();
   stopLocalStream();
   updateVideoLayout();
@@ -1760,6 +1971,7 @@ function onRoomError(message) {
       roomOwners.delete(activeRoom);
       activeRoom = null;
       activePeer = null;
+      remoteScreenSharer = null;
       clearRemoteVideos();
       stopLocalStream();
       updateCallUI();
@@ -2076,14 +2288,34 @@ async function hangupCall() {
   if (activeRoom !== null) {
     if (isHangingUp) return;
     const roomId = activeRoom;
-    const participants = [...(roomParticipants.get(roomId) ?? [])];
+    let participants = [...(roomParticipants.get(roomId) ?? [])];
     isHangingUp = true;
     updateCallUI();
     try {
       if (isSharingScreen || screenShareStopPromise) await stopScreenShare();
       if (activeRoom !== roomId) return;
+      // Puede haber cambiado mientras se restauraba la cámara.
+      participants = [...(roomParticipants.get(roomId) ?? [])];
 
-      if (participants.length > 2) {
+      const isTwoPartyRoom = participants.length <= 2;
+      if (isTwoPartyRoom) {
+        // Sala reducida a 2: se trata como llamada 1 a 1. Avisamos al otro
+        // extremo con call-hangup (que viaja con roomId) y cerramos la sala.
+        for (const participant of participants) {
+          if (participant === senderId) continue;
+          sendCallControl('call-hangup', participant, { roomId });
+        }
+        if (roomOwners.get(roomId) === senderId) {
+          sendRoomMessage('room-destroy', { roomId });
+        } else {
+          // Solo el propietario puede destruirla; room-leave limpia la
+          // membresía del servidor y este la destruye al quedar el propietario.
+          sendRoomMessage('room-leave', {
+            roomId,
+            target: roomOwners.get(roomId),
+          });
+        }
+      } else {
         pendingInvites.set(roomId, {
           from: roomOwners.get(roomId),
           participants: participants.filter((peer) => peer !== senderId),
@@ -2091,11 +2323,12 @@ async function hangupCall() {
           ts: Date.now(),
           dismissed: true,
         });
+        // Grupal: solo sales tú; la sala sigue para los demás.
+        sendRoomMessage('room-leave', {
+          roomId,
+          target: roomOwners.get(roomId),
+        });
       }
-      sendRoomMessage('room-leave', {
-        roomId,
-        target: roomOwners.get(roomId),
-      });
       for (const participant of participants) {
         if (participant === senderId) continue;
         try {
@@ -2110,6 +2343,7 @@ async function hangupCall() {
       roomOwners.delete(roomId);
       activeRoom = null;
       activePeer = null;
+      remoteScreenSharer = null;
       clearRemoteVideos();
       stopLocalStream();
       renderPendingInvites();
@@ -2131,16 +2365,6 @@ async function hangupCall() {
     if (activePeer !== target || callStates.get(target) !== 'in-call') return;
 
     sendCallControl('call-hangup', target);
-    for (const roomId of [...collapsedRooms]) {
-      if (!roomParticipants.get(roomId)?.has(target)) continue;
-      sendRoomMessage('room-leave', {
-        roomId,
-        target: roomOwners.get(roomId),
-      });
-      collapsedRooms.delete(roomId);
-      roomParticipants.delete(roomId);
-      roomOwners.delete(roomId);
-    }
     try {
       removeLocalTracks(target);
     } catch (error) {
@@ -2149,6 +2373,7 @@ async function hangupCall() {
 
     activePeer = null;
     callStates.set(target, 'idle');
+    remoteScreenSharer = null;
     clearRemoteVideos();
     stopLocalStream();
     updateVideoLayout();
@@ -2161,6 +2386,7 @@ async function hangupCall() {
 async function onCallHangup(message, { disconnected = false } = {}) {
   const from = normalizeUserId(message.sender);
   if (!from) return;
+  clearRemoteScreenSharer(from);
   if (message.roomId) {
     onRoomParticipantLeft({ roomId: message.roomId, userId: from });
     return;
@@ -2236,6 +2462,11 @@ function onPresence(message) {
   const disconnectedVideoTargets = [...remoteVideoElements.keys()].filter(
     (target) => !onlineTargets.has(target)
   );
+  if (remoteScreenSharer && !onlineTargets.has(remoteScreenSharer)) {
+    // El que compartía se desconectó: se limpia para no bloquear nuevas
+    // comparticiones con un falso positivo.
+    clearRemoteScreenSharer(remoteScreenSharer);
+  }
   let selectionChanged = false;
   for (const target of selectedTargets) {
     if (!onlineTargets.has(target)) {
@@ -2324,6 +2555,12 @@ function handleIncomingMessage(raw) {
       break;
     case 'call-busy':
       onCallBusy(message);
+      break;
+    case 'screen-share-start':
+      onRemoteScreenShareStart(message);
+      break;
+    case 'screen-share-stop':
+      onRemoteScreenShareStop(message);
       break;
     case 'room-created':
       onRoomCreated(message);
@@ -2414,9 +2651,9 @@ function connect() {
     if (incomingInviteFrom) callStates.set(incomingInviteFrom, 'idle');
     activePeer = null;
     activeRoom = null;
+    remoteScreenSharer = null;
     roomParticipants.clear();
     roomOwners.clear();
-    collapsedRooms.clear();
     for (const [roomId, pending] of pendingRoomJoins) {
       pending.reject(new Error('Se perdió la conexión de señalización.'));
       pendingRoomJoins.delete(roomId);
@@ -2493,6 +2730,13 @@ updateVideoLayout();
 new MutationObserver(updateVideoLayout).observe(elements.remoteVideos, {
   childList: true,
   subtree: true,
+});
+
+// El reparto de filas y el modo pantalla compartida dependen del ancho.
+let videoLayoutResizeTimer = null;
+window.addEventListener('resize', () => {
+  window.clearTimeout(videoLayoutResizeTimer);
+  videoLayoutResizeTimer = window.setTimeout(updateVideoLayout, 120);
 });
 
 elements.testCamera.addEventListener('click', async () => {
@@ -2684,13 +2928,6 @@ window.addEventListener('beforeunload', () => {
     });
   } else if (activePeer) {
     sendCallControl('call-hangup', activePeer);
-    for (const roomId of collapsedRooms) {
-      if (!roomParticipants.get(roomId)?.has(activePeer)) continue;
-      sendRoomMessage('room-leave', {
-        roomId,
-        target: roomOwners.get(roomId),
-      });
-    }
   }
   const streamToStop = screenStream;
   screenStream = null;

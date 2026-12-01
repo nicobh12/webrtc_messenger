@@ -303,8 +303,8 @@ body {
   flex: 1;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 8px;
+  align-items: stretch;
+  gap: 6px;
   width: 100%;
   min-height: 0;
   max-height: 60vh;
@@ -574,10 +574,11 @@ body {
   box-shadow: 0 8px 28px rgba(37, 33, 42, 0.2);
 }
 
+/* A. Sin llamada / invitación: cámara local grande y centrada */
 .video-area--idle .video-tile--local,
 .video-area--incoming .video-tile--local {
   align-self: center;
-  width: min(100%, 640px);
+  width: min(100%, 640px, 106.67vh);
   max-height: 60vh;
   aspect-ratio: 16 / 9;
   background: #000;
@@ -594,33 +595,43 @@ body {
   align-items: center;
 }
 
+/* B. 1 a 1: remoto grande + cámara local PiP */
 .video-area--one-to-one #remote-videos {
-  flex: 1;
+  flex: 1 1 0;
   display: flex;
+  justify-content: center;
+  align-items: center;
   width: 100%;
   min-height: 0;
 }
 
-.video-area--one-to-one #remote-videos .video-tile {
-  flex: 1;
-  width: 100%;
+.video-area--one-to-one #remote-videos > .video-tile {
+  flex: 0 1 auto;
+  width: min(100%, 106.67vh);
+  max-width: 100%;
+  max-height: 60vh;
+  height: auto;
+  aspect-ratio: 16 / 9;
 }
 
 .video-area--one-to-one .video-tile--local {
   position: absolute;
-  right: 1rem;
-  bottom: 1rem;
+  right: 12px;
+  bottom: 12px;
   z-index: 3;
   width: 25%;
   max-width: 240px;
+  height: auto;
+  aspect-ratio: 16 / 9;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
 }
 
+/* C. Grupal sin pantalla compartida remota */
 .video-area--group #remote-videos {
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   min-height: 0;
 }
@@ -628,8 +639,10 @@ body {
 .video-row {
   display: flex;
   flex: 1 1 0;
+  width: 100%;
   min-height: 0;
-  gap: 8px;
+  max-height: var(--video-row-max-height);
+  gap: 6px;
   justify-content: center;
   align-items: center;
 }
@@ -638,32 +651,65 @@ body {
   flex: 1 1 0;
   min-width: 0;
   min-height: 0;
-  max-height: 100%;
+  max-width: var(--video-row-max-width);
+  max-height: var(--video-row-max-height);
+  height: auto;
   aspect-ratio: 16 / 9;
+  background: #000;
+}
+
+.video-row > .video-tile > video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .video-area--group .video-tile--local {
-  border: 2px solid var(--accent, #4ade80);
+  border: 2px solid #4ade80;
 }
 
-.video-area--screen-share {
-  max-height: 85vh;
-  overflow-y: auto;
-}
-
-#screen-row {
+/* D. Grupal con pantalla compartida remota en fila propia */
+.video-area--group.video-area--screen-share #screen-row:not([hidden]) {
   display: flex;
-  flex: 0 0 auto;
+  flex: 0 1 45vh;
+  justify-content: center;
+  align-items: center;
   width: 100%;
+  min-height: 0;
+  height: 45vh;
   max-height: 50vh;
+  gap: 6px;
 }
 
-.video-tile--screen-share {
+.video-area--group.video-area--screen-share #screen-row > .video-tile {
+  flex: 1 1 0;
   width: 100%;
-  height: min(50vh, 720px);
+  height: 100%;
   max-height: 50vh;
   aspect-ratio: auto;
   border: 2px solid var(--accent);
+}
+
+.video-area--group.video-area--screen-share #screen-row > .video-tile video {
+  object-fit: contain;
+}
+
+.video-area--group.video-area--screen-share #remote-videos {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.video-area--group.video-area--screen-share .video-row {
+  max-height: var(--screen-camera-row-max-height);
+}
+
+.video-area--group.video-area--screen-share .video-row > .video-tile {
+  flex: 1 1 0;
+  width: auto;
+  height: auto;
+  max-width: var(--screen-camera-row-max-width);
+  max-height: var(--screen-camera-row-max-height);
+  aspect-ratio: 16 / 9;
 }
 
 .video-tile {
@@ -1484,20 +1530,56 @@ video {
 
 @media (max-width: 600px) {
   #video-area {
+    max-height: 60vh;
+    gap: 4px;
+  }
+
+  /* Columna: una fila por video. */
+  .video-row {
+    flex-direction: column;
+    gap: 4px;
+    max-height: var(--video-row-max-height);
+  }
+
+  .video-row > .video-tile {
+    flex: 0 1 auto;
+    width: auto;
+    height: var(--video-row-max-height);
+    max-width: 100%;
+    max-height: var(--video-row-max-height);
+    aspect-ratio: 16 / 9;
+  }
+
+  .video-area--one-to-one #remote-videos > .video-tile {
+    max-width: 100%;
+  }
+
+  .video-area--one-to-one .video-tile--local {
+    width: 30%;
+    max-width: 160px;
+  }
+
+  .video-area--group.video-area--screen-share #screen-row:not([hidden]) {
+    flex-basis: 45vh;
+    height: 45vh;
     max-height: 50vh;
   }
 
-  .video-area--screen-share {
-    max-height: 75vh !important;
+  .video-area--group.video-area--screen-share #screen-row > .video-tile {
+    height: 100%;
+    max-height: 50vh;
   }
 
-  .video-tile--screen-share,
-  #screen-row {
-    max-height: 40vh;
+  .video-area--group.video-area--screen-share .video-row > .video-tile {
+    flex: 0 1 auto;
+    width: auto;
+    height: 100%;
+    max-width: 100%;
+    max-height: 100%;
   }
 
-  .video-row {
-    flex-direction: column;
+  .video-area--group.video-area--screen-share .video-row {
+    max-height: var(--screen-camera-row-max-height);
   }
 }
 

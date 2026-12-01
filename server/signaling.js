@@ -335,6 +335,8 @@ function handleClientMessage(socket, message, clientId) {
     case 'call-reject':
     case 'call-hangup':
     case 'call-busy':
+    case 'screen-share-start':
+    case 'screen-share-stop':
       handleClientCallControl(socket, message, clientId);
       return;
 
@@ -677,6 +679,10 @@ const CALL_CONTROL_TYPES = new Set([
   'call-reject',
   'call-hangup',
   'call-busy',
+  // Estado explícito de compartición de pantalla. Se enruta por target igual
+  // que el resto de controles: directo si es local o por peer-signal si no.
+  'screen-share-start',
+  'screen-share-stop',
 ]);
 
 function isValidSignalPayload(message) {
@@ -853,6 +859,15 @@ function handleClientCallControl(socket, message, clientId) {
   if (message.type === 'call-reject' && typeof message.reason === 'string') {
     control.reason = truncate(message.reason, MAX_CALL_REASON_LENGTH);
   }
+  // Un call-hangup de una sala de dos personas viaja con roomId para que el
+  // otro extremo limpie la sala como si fuera una llamada 1 a 1.
+  if (
+    message.type === 'call-hangup' &&
+    typeof message.roomId === 'string' &&
+    /^[A-Za-z0-9_-]{1,64}$/.test(message.roomId)
+  ) {
+    control.roomId = message.roomId;
+  }
 
   if (localUsers.has(target)) {
     const recipients = sendToLocalUser(target, { ...control, fromNode: NODE_NAME });
@@ -880,6 +895,7 @@ function handleClientCallControl(socket, message, clientId) {
     originNode: NODE_NAME,
     sender,
     target,
+    roomId: control.roomId,
     reason: control.reason,
     ts: control.ts,
   });
@@ -1546,6 +1562,13 @@ function handlePeerSignal(socket, message) {
   if (message.candidate !== undefined) payload.candidate = message.candidate;
   if (signalType === 'call-reject' && typeof message.reason === 'string') {
     payload.reason = truncate(message.reason, MAX_CALL_REASON_LENGTH);
+  }
+  if (
+    signalType === 'call-hangup' &&
+    typeof message.roomId === 'string' &&
+    /^[A-Za-z0-9_-]{1,64}$/.test(message.roomId)
+  ) {
+    payload.roomId = message.roomId;
   }
 
   const recipients = sendToLocalUser(target, payload);

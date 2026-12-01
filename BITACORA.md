@@ -265,7 +265,7 @@
     GitHub Copilot: Apoyo en la implementación de la transferencia P2P de archivos mediante RTCDataChannel, integración del control de flujo y verificación de integridad SHA-256, así como en los ajustes de interfaz, persistencia del historial y envío multicast de archivos.
 
 ### Entrada 10: 30 de noviembre de 2026
-* **Tiempo estimado:** 11 horas
+* **Tiempo estimado:** 12 horas
 
 * **Actividades realizadas:**
   * **Implementación de compartir pantalla mediante `getDisplayMedia`:**
@@ -282,6 +282,10 @@
   * **Correcciones al informe de investigación:**
     * Actualización de fuentes y referencias bibliográficas para incluir documentación válida y de calidad sobre WebRTC, `getDisplayMedia`, RTCDataChannel y arquitecturas de videollamada.
     * Inclusión de diagramas y descripciones adicionales para explicar la arquitectura Mesh y el flujo de señalización entre los participantes.
+
+  * **Documentación de la implementación:**
+    * Elaboración de la documentación técnica para describir la implementación de la funcionalidad de compartir pantalla y videollamada grupal, incluyendo detalles sobre la arquitectura, el flujo de señalización y la gestión de conexiones P2P.
+    * Actualización del README.md del proyecto para reflejar los cambios realizados y proporcionar instrucciones claras sobre cómo utilizar las nuevas funcionalidades.
 
   * **Pruebas y ajustes:**
     * Verificación del funcionamiento de la transmisión de pantalla entre dos clientes, asegurando que el flujo de video se muestre correctamente en la interfaz del chat.
