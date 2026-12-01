@@ -10,6 +10,12 @@ Mensajero WebRTC desplegado sobre dos nodos Docker (`nodo-a` y `nodo-b`). Incluy
 
 El WebSocket se usa para registro, presencia, señalización WebRTC (`offer`/`answer`/`candidate`), control de llamadas y chat de fallback. El audio y el video viajan por SRTP y el chat/archivos por `RTCDataChannel`, directamente entre navegadores.
 
+## 🎥 Demostración WebRTC
+
+Se presenta la demostración del funcionamiento de la implementación WebRTC.
+
+📹 [Ver demostración WebRTC en Google Drive](https://drive.google.com/drive/folders/1do_mfc0-UmvmOxr1kkq7U19DcEWu52Js?usp=drive_link)
+
 ## Arquitectura
 
 ```text
