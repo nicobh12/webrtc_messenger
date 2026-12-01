@@ -1,4 +1,4 @@
-```mermaid
+
 sequenceDiagram
 autonumber
 participant A as Cliente A (invitador)
@@ -50,4 +50,3 @@ A->>SA: {type: "call-hangup", target: "B"}
 SA->>B: {type: "call-hangup", sender: "A"}
 A->>A: close() + stop tracks
 B->>B: close() + stop tracks
-```
