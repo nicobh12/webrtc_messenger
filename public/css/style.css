@@ -24,6 +24,7 @@
   /* Design tokens */
   --white: #FFFFFF;
   --plum: #69385C;
+  --plum-dark: #4F2944;
   --mauve: #865477;
   --ink: #25212A;
 
@@ -922,12 +923,15 @@ video {
 
 .peer-strip {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.6rem;
   padding: 0.6rem 1rem;
   border-bottom: 1px solid var(--border);
   background: var(--panel-soft);
-  overflow-x: auto;
+  overflow: visible;
+  max-height: none;
+  height: auto;
 }
 
 .peer-strip__label {
@@ -939,11 +943,96 @@ video {
   text-transform: uppercase;
 }
 
+.peer-select-all {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--muted);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.checkbox-plum {
+  position: relative;
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  cursor: pointer;
+  user-select: none;
+  font-size: 0.68rem;
+  color: inherit;
+  white-space: normal;
+}
+
+.checkbox-plum input[type="checkbox"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.checkbox-plum__box {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--plum);
+  border-radius: 4px;
+  background: transparent;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.checkbox-plum__box::after {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: #fff;
+  content: "";
+  transform: scale(0);
+  transition: transform 0.15s;
+}
+
+.checkbox-plum input:checked + .checkbox-plum__box {
+  border-color: var(--plum);
+  background: var(--plum);
+}
+
+.checkbox-plum input:checked + .checkbox-plum__box::after {
+  transform: scale(1);
+}
+
+.checkbox-plum input:focus-visible + .checkbox-plum__box {
+  outline: 2px solid var(--plum-dark);
+  outline-offset: 2px;
+}
+
+.checkbox-plum:hover .checkbox-plum__box {
+  border-color: var(--plum-dark);
+}
+
 .peer-list {
   display: flex;
-  align-items: center;
+  flex: 1 1 auto;
+  align-items: flex-start;
   flex-wrap: wrap;
-  gap: 0.4rem;
+  align-content: flex-start;
+  gap: 6px;
+  min-width: 0;
+  height: auto;
+  max-height: none;
+  padding: 4px 0;
+  overflow: visible;
 }
 
 .peer-list__empty {
@@ -953,8 +1042,10 @@ video {
 
 .peer-chip {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 0.35rem;
+  max-width: 140px;
   padding: 0.3rem 0.55rem;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -968,6 +1059,13 @@ video {
     border-color 0.15s ease,
     background 0.15s ease,
     color 0.15s ease;
+}
+
+.peer-chip > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .peer-chip:hover {

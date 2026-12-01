@@ -66,6 +66,7 @@ const elements = {
   clearHistory: document.getElementById('clear-history'),
   emptyState: document.getElementById('chat-empty'),
   peerList: document.getElementById('peer-list'),
+  selectAllPeers: document.getElementById('select-all-peers'),
   form: document.getElementById('chat-form'),
   targetInput: document.getElementById('chat-target'),
   selectedTargetsLabel: document.getElementById('selected-targets-label'),
@@ -599,6 +600,14 @@ function setConnectionState(state) {
 
 function renderDirectory() {
   const others = directory.filter((user) => user.userId !== senderId);
+  const selectedVisibleCount = others.filter((user) =>
+    selectedTargets.has(user.userId)
+  ).length;
+  elements.selectAllPeers.disabled = others.length === 0;
+  elements.selectAllPeers.checked =
+    others.length > 0 && selectedVisibleCount === others.length;
+  elements.selectAllPeers.indeterminate =
+    selectedVisibleCount > 0 && selectedVisibleCount < others.length;
 
   // Si el par desconectado vuelve a estar presente, se limpia el aviso.
   if (lastDisconnectedPeer && others.some((user) => user.userId === lastDisconnectedPeer)) {
@@ -668,6 +677,23 @@ function selectTarget(userId, event) {
   } else {
     selectedTargets.clear();
     selectedTargets.add(userId);
+  }
+
+  persistSelectedTargets();
+  renderDirectory();
+  renderConversation();
+  renderActiveP2PState();
+  elements.input.focus();
+}
+
+function setAllTargetsSelected(checked) {
+  const others = directory.filter((user) => user.userId !== senderId);
+
+  selectedTargets.clear();
+  if (checked) {
+    for (const user of others) {
+      selectedTargets.add(user.userId);
+    }
   }
 
   persistSelectedTargets();
@@ -2917,6 +2943,10 @@ elements.form.addEventListener('submit', (event) => {
   }
 });
 elements.clearHistory.addEventListener('click', clearHistory);
+
+elements.selectAllPeers.addEventListener('change', (event) => {
+  setAllTargetsSelected(event.target.checked);
+});
 
 window.addEventListener('beforeunload', () => {
   isUnloading = true;
